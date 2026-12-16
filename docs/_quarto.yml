@@ -9,7 +9,6 @@ book:
   subtitle: "Datawhale《深度学习笔记》逐章阅读笔记"
   author: "Kaoyusiliao"
   repo-url: "https://github.com/Kaoyusiliao/deep-learning-notes-read"
-  repo-actions: [edit, issue]
   site-url: "https://kaoyusiliao.github.io/deep-learning-notes-read/"
   search: true
   page-footer:
@@ -129,8 +128,8 @@ book:
 format:
   html:
     theme:
-      light: cosmo
-      dark: darkly
+      light: [cosmo, theme.scss]
+      dark: [darkly, theme.scss]
     toc: true
     toc-depth: 3
     toc-title: "本页目录"

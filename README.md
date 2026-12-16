@@ -50,6 +50,7 @@ npm run docs:build    # = quarto render docs
 ├── package.json / package-lock.json       ← 只是 quarto 命令的 npm 别名
 ├── docs/                                  ← Quarto book 项目根目录
 │   ├── _quarto.yml                        ← 项目与书的配置
+│   ├── theme.scss                         ← 自定义主题（还原 VitePress 观感）
 │   ├── _giscus.html                       ← 每页注入的评论区脚本
 │   ├── index.qmd                          → /index.html（整本书的首页）
 │   ├── ch01/
@@ -62,6 +63,35 @@ npm run docs:build    # = quarto render docs
 规则很简单：`docs` 下的 `.qmd` 文件按原路径渲染成同名的 `.html`，`index.qmd` 对应该目录的入口页。最终对外地址是 `https://<用户名>.github.io/<仓库名>/` + 文件路径。
 
 一个容易犯的错：**正文里的站内链接要写相对路径并带 `.qmd` 后缀**，例如 `ch1.1-neural-network.qmd` 或 `../ch02/index.qmd`。Quarto 渲染时会自动把 `.qmd` 改成 `.html`；如果照 VitePress 的老习惯写成 `/ch01/ch1.1-neural-network`，在 Quarto 里会变成指向文件系统的绝对路径，直接 404。
+
+---
+
+## 外观：把 Quarto 调成原来 VitePress 的样子
+
+Quarto 默认主题（cosmo）的字体、蓝紫色、圆角和留白都和原站差得远，所以整站的视觉放在 [docs/theme.scss](file:///Users/smlnoah/Documents/GitHub/deep-learning-notes-read/docs/theme.scss) 里，通过 `_quarto.yml` 的 `format.html.theme` 叠加到 cosmo / darkly 上：
+
+```yaml
+format:
+  html:
+    theme:
+      light: [cosmo, theme.scss]
+      dark: [darkly, theme.scss]
+```
+
+配色不是凭感觉调出来的，而是直接从迁移前那份构建产物（`docs/.vitepress/dist/assets/style.*.css`）里取的 VitePress CSS 变量：正文色 `#3c3c43`、次要文字 `#67676c`、分隔线 `#e2e2e3`、品牌蓝 `#3451b2`、深色底 `#1b1b1f`、侧边栏宽 272px、正文宽 688px。
+
+文件里有 `/*-- scss:defaults --*/` 和 `/*-- scss:rules --*/` 两段：前者只放字体、字号、字重、圆角这类与明暗无关的 Bootstrap 变量（因为同一份 scss 会被 light/dark 各编译一次，写死颜色会把深色模式压掉），后者用 `body.quarto-light` / `body.quarto-dark` 两个作用域各给一套 `--vpb-*` 变量，再把它们映射到 `--bs-*` 上。
+
+具体还原了这些细节：
+
+- **排版**：16px / 行高 1.75，H1 28px（首页 48px）、H2 24px 带上分隔线与 48px 上间距、H3 20px，字距 -0.02em，全部 600 字重。
+- **链接**：品牌蓝 + 下划线 + `text-underline-offset: 2px`，悬停变浅；引用块改成 2px 左边线 + 次要文字色，去掉圆角背景。
+- **侧边栏**：272px 宽、右侧 1px 分隔线、白色底；Part 标题加粗，章入口（`href` 以 `index.html` 结尾）当小标题用，小节条目缩进并降一档字号，复刻原站「章 → 节」的层级；顶部重复的首页条目隐藏掉。
+- **右侧目录**：13px、次要文字色，选中项只变蓝不加底色。
+- **代码块 / 表格 / 分隔线 / 页脚**：统一成 VitePress 的圆角 8px、浅灰底和细分隔线。
+- **首页**：标题区做成 hero（大标题 + 副标题 + 两个胶囊按钮：从第 1 章开始 / 原书在线），下面把「章节索引」改成 Part 卡片网格，鼠标悬停描边变蓝；原来首页上的每一条链接都还在卡片里。
+
+> 已知差异：Quarto book 的侧边栏只有「Part → 页」两级，无法像 VitePress 那样把每章折叠成可展开分组，所以整本书的 96 个条目是平铺的；另外 Quarto 把「上一页/下一页」放在 body 的 grid 里，在本布局下不会显示。这两点受限于 Quarto 的布局，不影响导航（侧边栏与右侧目录都可用）。
 
 ---
 
@@ -134,7 +164,7 @@ format:
 - **`book.repo-url` / `repo-actions`**：右上角的 GitHub 链接，以及每页的「编辑此页 / 提 issue」按钮。
 - **`book.search: true`**：本地全文搜索，不需要外部服务，索引生成在 `_book/search.json`。
 - **`book.page-footer`**：页脚文案（对应迁移前 `themeConfig.footer`）。
-- **`format.html.theme`**：浅色 / 深色两套 Bootstrap 主题，跟随系统切换。
+- **`format.html.theme`**：浅色 / 深色两套 Bootstrap 主题（cosmo / darkly），再叠加 `theme.scss` 做视觉定制，跟随系统切换。
 - **`format.html.toc` / `toc-depth` / `toc-title`**：右侧「本页目录」，`toc-depth: 3` 表示收 `##` 与 `###`。
 - **`format.html.number-sections`**：默认是 `false`，因为标题里已经写了「1.1」这类编号，再自动编号会变成「1.1 1.1 …」。
 - **`format.html.code-line-numbers` / `code-copy` / `code-overflow`**：代码块行号、复制按钮、长行折行。
