@@ -1,6 +1,6 @@
 # 深度学习笔记 · 阅读笔记
 
-逐章阅读 [Datawhale《深度学习笔记》](https://datawhalechina.github.io/deep-learning-notes/zh/index.html) 留下的个人笔记：每节一页，先记要点，再写自己的理解，最后记录仍存疑、需要验证的地方。
+这是逐章阅读 [Datawhale《深度学习笔记》](https://datawhalechina.github.io/deep-learning-notes/zh/index.html) 留下的个人笔记：每节一页，先记要点，再写自己的理解，最后记录仍存疑、需要验证的地方。
 
 ## 使用约定
 
