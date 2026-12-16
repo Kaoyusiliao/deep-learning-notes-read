@@ -10,3 +10,4 @@
 - [1.4 梯度下降：从梯度到参数更新](ch1.4-gradient-descent.qmd)
 - [1.5 为什么神经网络能够被训练：高维空间中的优化直觉](ch1.5-why-neural-networks-can-be-trained.qmd)
 - [1.6 Chapter 1 练习题：深度学习简介](ch1.6-exercises.qmd)
+- [1.7 本章思维导图](ch1.7-mindmap.qmd)

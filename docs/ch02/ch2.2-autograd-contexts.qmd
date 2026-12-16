@@ -4,6 +4,97 @@
 
 ## 要点
 
+**这一节回答的问题**：什么时候该让 Autograd 记录计算，什么时候只算结果、不记图？上一节讲的是"梯度怎么算出来"，这一节讲的是"哪些计算需要被记录"。
+
+### 默认：尽量记账
+
+```python
+model = nn.Linear(6, 4)          # weight/bias 默认 requires_grad=True
+y_pred = model(x)                # y_pred.requires_grad: True, grad_fn: AddmmBackward0
+```
+
+即使输入 `x` 不要求梯度，只要计算依赖了模型的参数，结果就会进入计算图。训练阶段需要这个行为；但验证阶段不需要反传，继续记账只会白白保存中间结果、浪费显存。
+
+### no_grad()：这段计算先别记
+
+```python
+with torch.no_grad():
+    y_pred = model(x)            # requires_grad: False, grad_fn: None
+```
+
+- 计算照常执行，但结果不被追踪；基于它算出的 `loss` 也不可反传，`loss.backward()` 会报 `does not require grad`。
+- **它不修改张量本身的 `requires_grad`**：`x.requires_grad` 仍是 `True`，只是这次 `sin()` 没被记录。
+- 离开上下文后记录恢复；`no_grad()` 里创建的张量，之后仍可 `a.requires_grad_()` 重新加入自动微分系统。
+
+因此两者的分工是：`requires_grad` 是**张量的属性**（有没有被追踪的资格），`no_grad()` 是**上下文状态**（当前这段计算记不记账）。
+
+### enable_grad() 与 set_grad_enabled()
+
+- `torch.enable_grad()`：在外层 `no_grad()` 里局部重新打开记录，退出后回到外层模式。梯度模式可以**嵌套**，像栈一样压入/弹出。
+- `torch.set_grad_enabled(training)`：用布尔值直接设定模式，等价于在 `enable_grad()` / `no_grad()` 之间切换。适合把训练和验证写在同一段代码里：
+
+```python
+def run_one_epoch(model, dataloader, training: bool):
+    model.train(training)
+    with torch.set_grad_enabled(training):
+        ...
+```
+
+### inference_mode()：这就是纯推理
+
+`no_grad()` 的语义比较保守，它只承诺"现在不记"，PyTorch 仍会维护版本计数器、视图追踪等与 Autograd 有关的内部信息。`inference_mode()` 的承诺更强：**这段计算不仅现在不需要梯度，它产生的结果也不准备再加入自动微分系统**。
+
+```python
+with torch.inference_mode():
+    x = torch.randn(4)
+x.requires_grad_()   # RuntimeError: Setting requires_grad=True on inference tensor ...
+```
+
+在 `inference_mode()` 里创建的张量是**推理张量（inference tensor）**，之后不能再改回可导张量。代价是限制更强，收益是更快、更省内存。
+
+### 怎么选
+
+| 场景 | 选择 | 理由 |
+| --- | --- | --- |
+| 训练 | 默认模式 | 需要建图、反传 |
+| 验证 / 评估 / 特征提取 | `no_grad()` | 只不记图，张量仍可回到常规流程 |
+| 部署、批量推理、整段代码确定不反传 | `inference_mode()` | 承诺更强，框架可做更激进的优化 |
+
+判断原则：**先保证语义正确，再追求更快**。一段代码后面还可能要用梯度，就不要放进 `inference_mode()`。
+
 ## 我的理解
 
+**两个正交的开关**。这一节最容易混的地方是把它和 `model.eval()` 搞在一起，其实它们是两件事：
+
+- `requires_grad` / `no_grad()` / `inference_mode()` 管的是**计算图记不记账**（Autograd 层）；
+- `train()` / `eval()` 管的是**模块行为**（Dropout 丢不丢、BatchNorm 用哪套统计量，模块层）。
+
+所以验证循环里标准写法是"两个都写"：`model.eval()` 加 `with torch.no_grad()`。反过来，只写 `eval()` 并不会关掉反传，图照样建。
+
+**`no_grad()` 与 `inference_mode()` 的差别，是"暂时不记"和"永久退出"的差别**。前者只是把录音暂停，麦克风还插着，随时能继续录；后者是直接把麦克风拆了——节省更多开销，但录不回去了。原书推荐官方示例用 `no_grad()` 做验证，正是因为验证代码往往还要复用张量、偶发需要梯度，留一条后路更安全。
+
+**嵌套语义很像 `torch.no_grad` 的栈**。`enable_grad` 能在 `no_grad` 里开一个"例外窗口"，说明梯度模式不是全局布尔值，而是上下文栈。这个设计和 Python 的 `contextlib`、以及后面会遇到的 `autocast`、`set_grad_enabled` 是一脉相承的。
+
+**对显存的直觉**：训练时一个 batch 的中间激活要留到反传，验证时如果还留着，就是纯浪费。这就是为什么"忘了加 `no_grad` 导致验证 OOM"是极常见的工程事故。
+
 ## 疑问与验证
+
+**Q1：`no_grad()` 里的张量，离开上下文后能重新求导吗？**
+
+能。原书示例：`no_grad` 中创建 `a = x.sin()`，`a.requires_grad` 为 `False`；离开后调用 `a.requires_grad_()`，它又变回 `True`。注意这只是给 `a` 本身打了标记，`a` 与 `x` 之间的历史依赖已经丢失，梯度不会回溯到 `x`。
+
+**Q2：为什么在 `no_grad()` 里算出的 `loss` 调用 `backward()` 会报错？**
+
+报错信息是 `element 0 of tensors does not require grad and does not have a grad_fn`。因为 `loss` 没有 `grad_fn`，反向传播无从起步。这不是 bug，而是"这段计算本来就没被记录"的直接后果。
+
+**Q3：`inference_mode()` 真的更快吗？快在哪？**
+
+省掉的是与反传相关的簿记开销（版本计数器、视图/共享存储追踪等），以及不再为潜在的反传保留必要信息。原书给了 RFC-0011-InferenceMode 作为出处。但收益大小依赖模型与设备，写法上更该关注的是语义：一旦进了 `inference_mode()`，产物就彻底离开训练流程。
+
+**Q4：`set_grad_enabled(training)` 和 `model.train(training)` 是一回事吗？**
+
+不是。前者切梯度记录，后者切模块行为（Dropout/BatchNorm）。原书的 `run_one_epoch` 两个都调，正是把它们当两件事处理。只调 `model.train(training)` 会导致验证时仍建图；只调 `set_grad_enabled` 会导致 Dropout 在验证时仍随机丢弃。
+
+**Q5：如果一个模块内部固定要算梯度（比如某些损失），放在 `no_grad()` 里会怎样？**
+
+外层 `no_grad()` 下所有新计算默认不记录；需要的话在模块内部套一层 `with torch.enable_grad():` 恢复记录。这就是 `enable_grad()` 存在的实际理由——它让"被 `no_grad()` 包住的整段代码"可以留出局部例外。

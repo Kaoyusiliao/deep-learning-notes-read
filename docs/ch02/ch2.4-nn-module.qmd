@@ -4,6 +4,166 @@
 
 ## 要点
 
+**这一节回答的问题**：模型本身怎么组织？只用散落的张量也能算 $y=xW^\top+b$，但一旦层数变多，就会冒出一串工程问题：哪些张量是待优化参数、怎么把层组合起来、怎么整体搬到 GPU、怎么保存加载、怎么切换训练/评估行为。`nn.Module` 就是把这些统一起来的**容器**。
+
+### 为什么需要 nn.Module
+
+```python
+class SimpleLinear(nn.Module):
+    def __init__(self, in_features, out_features):
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(out_features, in_features))
+        self.bias = nn.Parameter(torch.randn(out_features))
+
+    def forward(self, x: Tensor) -> Tensor:
+        return x @ self.weight.T + self.bias
+```
+
+把 `nn.Parameter` 赋给 Module 属性，PyTorch 就**自动注册**为参数，`named_parameters()` 能递归找出全部参数，不再需要手动维护列表。这是 nn.Module 的第一层含义：**参数的组织方式**。
+
+### forward()：Module 负责组织计算
+
+调用时写 `linear(x)` 而不是 `linear.forward(x)`：`__call__` 内部会调用 `forward()`，同时处理 hooks、参数检查等额外逻辑。所以
+
+```text
+Module = parameters + forward computation
+```
+
+### nn.Module 与 nn.functional
+
+```text
+nn.Module     = 带状态的层或模型（持有并注册参数）
+nn.functional = 不保存状态的纯函数（参数必须显式传入）
+```
+
+`nn.Linear(x)` 与 `F.linear(x, weight, bias)` 都完成线性变换，但前者持有并注册参数，后者不会。很多模块的 `forward()` 内部就是调对应的 functional。选择依据是"有没有状态"：`F.relu` 用函数写法更轻；而 `nn.Dropout` 虽然没有可学习参数，却有训练/评估两种行为，所以写成模块，才能跟随 `train()`/`eval()` 切换。
+
+### Parameter：需要被优化器更新的张量
+
+```python
+self.weight = torch.randn(2, 3, requires_grad=True)  # BadLinear：只可导，不是参数
+self.weight = nn.Parameter(torch.randn(2, 3))        # GoodLinear：注册为参数
+```
+
+`Parameter` 的特殊之处不在数学计算，而在"赋值给 Module 属性时被自动注册"。也可以用 `register_parameter('bias', None)` 显式占位，实现可选 bias。
+
+### Buffer：属于模型状态，但不是可学习参数
+
+典型例子是 BatchNorm 的 running mean/var、固定的标准化均值方差、预计算的 mask。
+
+```python
+self.register_buffer('mean', mean)
+self.register_buffer('causal_mask', mask, persistent=False)
+```
+
+- 不进 `parameters()`、不被优化器更新；
+- 进 `state_dict()`（`persistent=False` 时不进）；
+- 跟随 `model.to(device)` 移动。
+
+判断标准三问：是模型的一部分吗？要保存加载吗？要跟随设备移动吗？都肯定且不需要梯度 → 应该是 buffer。
+
+| 类型 | 是模型状态 | 优化器更新 | 进 state_dict | 跟随 to(device) |
+| --- | --- | --- | --- | --- |
+| Parameter | 是 | 通常是 | 是 | 是 |
+| Buffer | 是 | 否 | 默认是 | 是 |
+
+### 子模块：Module 可以嵌套 Module
+
+把 nn.Module 赋给另一个 nn.Module 的属性同样会自动注册，参数名用点号表示层级（`fc1.weight`、`fc2.bias`）。遍历结构的方法：
+
+- `children()` / `named_children()`：只返回**直接**子模块；
+- `modules()` / `named_modules()`：**递归**返回自身与所有子模块（`named_modules()` 第一个名字是空字符串，代表模型本身）。
+
+普通 Python `list` / `dict` 里的模块**不会**被注册，必须用 `nn.ModuleList` / `nn.ModuleDict` 包一层；顺序执行则可以直接用 `nn.Sequential`。三者区别：`ModuleList`/`ModuleDict` 只是"注册过的容器"，forward 自己写；`Sequential` 自带顺序计算链。
+
+### state_dict：模型状态的字典
+
+`state_dict()` 是从名字到张量的映射，包含所有 parameter 和 persistent buffer，**不包含** `forward()` 的 Python 逻辑。
+
+```python
+torch.save(model.state_dict(), 'model.pt')
+model = SimpleMLP()                       # 先重建同样的结构
+model.load_state_dict(torch.load('model.pt'))   # 再灌状态
+```
+
+核心思想：**模型结构由代码定义，模型状态由 state_dict 保存。** 结构不匹配时 `load_state_dict()` 会报错或返回 `IncompatibleKeys`（missing keys / unexpected keys）。
+
+### train() 与 eval()
+
+它们控制模块处于训练还是评估模式，会递归作用到所有子模块，`model.eval()` 等价于 `model.train(False)`。受影响的典型模块：
+
+- Dropout：训练时随机丢弃，评估时直接返回输入；
+- BatchNorm：训练时用当前 batch 统计量并更新 running stats，评估时用保存的 running stats。
+
+**`eval()` 不会关闭自动微分**：eval 模式下若输入 `requires_grad=True`，输出仍是 `requires_grad=True`。所以验证的标准写法是
+
+```python
+model.eval()
+with torch.no_grad():        # 或 torch.inference_mode()
+    y_pred = model(x)
+```
+
+### Lazy Module：推迟确定输入维度
+
+`nn.Linear` 必须知道 `in_features` 才能创建 $W\in\mathbb{R}^{\text{out}\times\text{in}}$；CNN 里展平后的维度有时不方便手算。Lazy 模块的思路是：**先创建模块，暂不创建完整参数，等第一次看到真实输入再初始化**。
+
+```python
+lazy_linear = nn.LazyLinear(out_features=2)   # weight 是 UninitializedParameter，取 .size() 会报错
+y = lazy_linear(torch.randn(4, 3))            # 推断 in_features=3，weight 变为 (2, 3)
+```
+
+还有 `nn.LazyConv1d/2d/3d`。使用注意三点：
+
+1. 第一次 forward 前不能依赖参数形状做逻辑；
+2. 保存模型前先用真实/dummy batch 跑一次 forward，否则 `state_dict()` 里有未初始化参数；
+3. 第一次 forward 后形状就固定了，后续输入维度必须匹配（改输入会报错）。
+
+### 汇总：一个稍完整的模型
+
+`DemoNet` 把概念放在一起：`mean`/`std` 是持久 buffer、`cache_mask` 是非持久 buffer、`fc1`/`fc2` 是可学习子模块、`dropout` 体现 train/eval 行为差异。输出验证了这套管理体系：
+
+- `parameters()` → 可学习参数；
+- `buffers()` → 非参数状态；
+- `modules()` → 子模块结构；
+- `state_dict()` → 可保存状态；
+- `train()`/`eval()` → 行为切换。
+
 ## 我的理解
 
+**nn.Module 是"模型的操作系统"**。它本身几乎没有数学内容，真正提供的是四类基础设施：注册（参数/缓冲/子模块）、遍历（递归查找）、序列化（state_dict）、模式切换（train/eval）。所以判断"该不该用 Module 表达"的标准不是"复杂不复杂"，而是"它有没有需要被统一管理的状态"。
+
+**"自动注册"是这一切的枢纽**。`nn.Parameter` 一赋值就注册、Module 一赋值就成子模块、`register_buffer` 一调用就进状态表——正因如此，优化器才能只凭 `model.parameters()` 拿到全部参数，`state_dict()` 才能只凭命名层级导出全部状态，`to(device)` 才能一次搬完。反过来说，凡是绕过注册机制的写法（普通 Tensor、普通 list、普通属性）都会从这套体系里"掉出去"，这是本章多个 bug 的共同根源。
+
+**点号命名的层级是 state_dict 的寻址系统**。`fc1.weight` 不只是好看，它决定了加载时的键匹配。这也是为什么改模块名会导致 checkpoint 加载失败——文件名没变，但"地址"变了。
+
+**nn.Module 与 nn.functional 的分界不是"面向对象 vs 函数式"，而是"有没有需要随模型一起被管理的状态"**。Dropout 无参数却要用模块，因为它有训练/评估两种行为；ReLU 两种模式下行为一致，用 `F.relu` 就够。这个判据比死记 API 有用。
+
+**`eval()` 与 `no_grad()` 的分工值得反复强调**：前者改的是"模块怎么算"（Dropout 是否丢弃、BN 用哪套统计量），后者改的是"算的时候记不记账"。漏掉任何一个都会出问题：只 `eval()` 不 `no_grad()` → 白建图、白占显存；只 `no_grad()` 不 `eval()` → 验证指标被 Dropout 和 batch 统计量污染。
+
+**Lazy 模块是"工程便利"而非"新计算方式"**。它只是把形状推断从 `__init__` 推迟到第一次 `forward`，代价是引入了"参数尚未就绪"的中间态，所以保存前必须先 forward 一次。
+
 ## 疑问与验证
+
+**Q1：为什么一个设置了 `requires_grad=True` 的普通张量不被 `parameters()` 找到？**
+
+验证：`self.tensor = torch.randn(2, 2, requires_grad=True)` 时 `named_parameters()` 为空，而 `self.param = nn.Parameter(...)` 时只返回 `param`（这也是 2.8 练习题第 5 题）。原因：`parameters()` 遍历的是 Module 的**参数注册表**，只有 `Parameter` 会被写进去。普通张量仍参与 Autograd、仍可 `.grad`，只是不在模型的参数管理体系内，优化器自然也不会更新它。
+
+**Q2：Buffer 和普通的 `self.mean = mean` 差在哪？**
+
+普通属性既不进 `state_dict()`、也不被 `to(device)` 搬走，必须自己管理保存和设备迁移；`register_buffer` 后三件事（保存、加载、移动设备）全部自动。对"需要跟随模型走的常量张量"来说，后者才是正确写法。
+
+**Q3：`persistent=False` 的 buffer 还有什么用？**
+
+它仍会跟随 `model.to(device)` 移动、也能被 `buffers()` 找到，只是不写进 `state_dict()`。适合可重新生成的缓存（因果 mask、临时查表结果）——既能享受设备迁移的便利，又不会让 checkpoint 变大或引入可由代码重建的冗余状态。
+
+**Q4：`model.eval()` 之后还需要 `torch.no_grad()` 吗？**
+
+需要。原书示例明确：`model.eval()` 后传入 `requires_grad=True` 的输入，输出依然 `requires_grad=True`，说明图仍在记录。两者正交，验证时应同时使用。
+
+**Q5：`load_state_dict()` 为什么会返回 `IncompatibleKeys`？**
+
+因为 state_dict 只存张量、不存结构。若当前模型的键集合与文件不一致（改名、增删层、形状不同），就会在 `missing_keys`（模型需要但文件没有）和 `unexpected_keys`（文件有但模型不用）里列出差异。它不是"报错"，而是"部分加载"的提示；是否可接受取决于场景（例如只加载 backbone 时，分类头的键本来就该 missing）。
+
+**Q6：既然 Lazy 模块能省掉手算维度，为什么默认不用它？**
+
+它把错误从"构造时立刻发现"推迟到"第一次 forward 才发现"，并且引入了参数未初始化的中间态（不能早读 `.weight.shape`、保存前必须 forward、之后形状固定不可变）。维度本来就能算清的场景，显式写 `in_features` 可读性和可调试性都更好；Lazy 的价值主要在"维度由前面的卷积结构决定、手算容易错"的场合。

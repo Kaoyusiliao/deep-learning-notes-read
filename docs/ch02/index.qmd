@@ -12,3 +12,4 @@
 - [2.6 PyTorch 中的训练循环：把数据、模型和优化器连接起来](ch2.6-training-loop.qmd)
 - [2.7 PyTorch 中的 Checkpoint：中断训练后如何继续](ch2.7-checkpoint-resuming.qmd)
 - [2.8 Chapter 2 练习题： PyTorch 基础与训练流程](ch2.8-exercises.qmd)
+- [2.9 本章思维导图](ch2.9-mindmap.qmd)

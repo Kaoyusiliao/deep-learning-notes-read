@@ -4,6 +4,127 @@
 
 ## 要点
 
+**这一节回答的问题**：训练中途断了（kernel 重启、服务器断连、程序报错、任务被系统终止），怎么接着练而不是从头再来？Checkpoint 保存的不是"训练好的模型"，而是**当前训练现场**。
+
+### 为什么只保存模型参数还不够
+
+只做推理时，保存 `model.state_dict()` 足够：
+
+```python
+torch.save(model.state_dict(), 'model.pt')
+model = MyModel()
+model.load_state_dict(torch.load('model.pt'))
+```
+
+但要从断点续训，训练现场里不只有模型：Adam 有一阶矩/二阶矩，SGD with momentum 有动量缓冲，这些都在 `optimizer.state_dict()` 里，不在 `model.state_dict()` 里。所以最小集合是：
+
+```python
+checkpoint = {
+    'epoch': epoch,
+    'model': model.state_dict(),
+    'optimizer': optimizer.state_dict(),
+}
+```
+
+### 演示任务：MNIST + MLP
+
+```python
+dnnlpy.set_seed(42)
+device = dnnlpy.get_default_device()
+```
+
+数据用 `random_split(..., generator=ds_rng)` 划分（同样给独立 `Generator`），模型是两层 MLP，优化器刻意用 **Adam**——因为它是"必须一起保存状态"的典型。初始化被收进 `create_training_objects(lr)`，方便崩溃后重建。
+
+### 保存 checkpoint
+
+```python
+def save_checkpoint(path, epoch, model, optimizer, history):
+    checkpoint = {
+        'epoch': epoch,
+        'model': model.state_dict(),
+        'optimizer': optimizer.state_dict(),
+        'history': history,
+    }
+    torch.save(checkpoint, path)
+```
+
+四样东西：已完成的 epoch、模型参数与 buffer、优化器内部状态、训练日志。最关键的是 model 与 optimizer——只存模型的话，恢复后优化器会像刚创建一样从零积累状态，改变后续训练轨迹。
+
+### 加载 checkpoint
+
+```python
+def load_checkpoint(path, model, optimizer, device=None):
+    device = dnnlpy.get_default_device() if device is None else torch.device(device)
+    checkpoint = torch.load(path, map_location=device, weights_only=True)
+    model.load_state_dict(checkpoint['model'])
+    optimizer.load_state_dict(checkpoint['optimizer'])
+    return checkpoint['epoch'], checkpoint['history']
+```
+
+两个细节：
+
+- `map_location=device`：把张量直接加载到当前设备，避免"GPU 上存的、现在只有 CPU"的设备不匹配；
+- `weights_only=True`：新版 PyTorch 推荐，只反序列化张量与简单 Python 对象，降低 pickle 带来的安全风险。若 checkpoint 里存了自定义类对象，则该选项无法加载——这也是**推荐存 `state_dict` 而不是整个模型对象**的现实理由。
+
+### 模拟崩溃与恢复
+
+第一个循环训练 5 个 epoch，每个 epoch 结束都 `save_checkpoint`，并在第 3 个 epoch 后用 `signal.raise_signal(signal.SIGINT)` 模拟中断（真实训练当然不会主动崩，这里只是演示）。
+
+崩溃后内存里的 `model`、`optimizer` 都没了，所以恢复的第一步不是直接继续训练，而是**重建结构相同的模型与优化器**，再加载状态：
+
+```python
+model = MLP(num_classes=10).to(device)
+optimizer = optim.Adam(model.parameters(), lr=0.001)
+last_epoch, history = load_checkpoint(checkpoint_path, model=model, optimizer=optimizer, device=device)
+```
+
+然后从 `last_epoch + 1` 继续，直到 `num_epochs`。最后在测试集上评估一次，确认训练确实被完整接上。
+
+### 如果只加载模型，不加载优化器
+
+- 只恢复 model：模型参数对，但优化器状态丢失，训练轨迹改变；
+- 恢复 model + optimizer：更完整的训练状态，轨迹更接近"从原处继续"。
+
+朴素 SGD（无 momentum）影响较小；Adam/AdamW/带动量的 SGD 影响明显。若目标是"加载预训练权重、开始一个新任务"，只加载模型参数就是对的。
+
+### 还能保存什么
+
+LR scheduler 状态、GradScaler 状态（AMP 缩放因子）、global step、最佳验证指标、实验配置、随机数生成器状态、DataLoader 状态。本章示例采取最简策略：**每个 epoch 结束保存一次，恢复时从下一个 epoch 开始**，因此不需要 dataloader 的中间状态——只有在想"epoch 中途恢复"时它才重要（可参考 2.3 节提到的 `StatefulDataLoader`）。
+
 ## 我的理解
 
+**checkpoint 的核心概念是"训练现场"而不是"模型文件"**。把训练过程想成一个状态机，它的状态至少包含：参数（model）、优化轨迹（optimizer）、进度（epoch/step）。三者缺一，恢复出来的都不是原来那个状态机。这个视角能自然推出"该存什么"：凡是会影响下一步计算结果的东西，都算现场。
+
+**"结构在代码，状态在文件"这条分工非常关键**。因为 state_dict 只存张量、不存 forward 逻辑，所以加载顺序必然是"先写代码重建结构 → 再灌状态"。它带来的好处是文件轻、可移植、可跨语言；代价是结构必须与文件匹配（2.4 节的 `IncompatibleKeys` 就是这里报的）。
+
+**优化器状态决定"轨迹等价性"**。这是本节最值得记住的一点：恢复模型参数只是让预测结果一致，恢复优化器状态才能让**后续更新**一致。Adam 的偏差修正依赖 `step` 计数，矩估计依赖历史梯度；这些一旦归零，即使参数相同，下一步走出的方向也不同。所以"续训"与"重新开始微调"是两个不同的实验。
+
+**`weights_only=True` 是一个工程安全意识**。`torch.load` 默认走 pickle，而 pickle 反序列化可以执行任意代码；把 checkpoint 限制为"张量 + 简单对象"就把攻击面收窄了。这也反过来约束设计：不要在 checkpoint 里塞自定义类实例。
+
+**为什么本章只在 epoch 边界保存**？因为它把"恢复粒度"与"状态复杂度"绑在一起：epoch 边界保存，只需要 epoch 号；想在 batch 中途保存，就得连 dataloader 位置、RNG 状态一起存。这是一个很典型的工程权衡——先选够用的粒度，再按需加细。
+
 ## 疑问与验证
+
+**Q1：`map_location` 到底解决什么问题？**
+
+解决"保存设备 ≠ 加载设备"。在 GPU 上保存的 checkpoint 里，张量默认序列化为 CUDA 张量；在没有 GPU 的机器上直接 `torch.load` 会因找不到对应设备而失败。`map_location='cpu'` 或指定设备会把张量重映射过去。它只改放置位置，不改数值。
+
+**Q2：恢复训练后为什么从 `last_epoch + 1` 开始？**
+
+因为 checkpoint 是在第 `epoch` 个 epoch **完全结束之后**保存的，其中的状态对应"已完成 epoch 个 epoch"。从 `last_epoch + 1` 继续是唯一不重复、不跳过的选择。如果把保存点放在 epoch 中途，就必须额外保存"当前 batch 位置"，恢复逻辑也要相应改写。
+
+**Q3：只加载模型不加载优化器，会报错吗？**
+
+不会报错，代码能继续跑——这正是它危险的地方。错误是静默的：训练照样进行，但轨迹已经变了。判断标准是实验目的：续训必须有优化器状态；迁移学习/微调则通常只要模型参数。
+
+**Q4：`weights_only=True` 会不会让 checkpoint 丢东西？**
+
+只允许张量和简单 Python 对象（如 dict/list/数字/字符串）通过。本章的 checkpoint 正好是"字典套 state_dict + int + list"，所以完全可用。若存了 numpy 数组以外的自定义对象、或整个 `nn.Module` 实例，就会加载失败——这实际上在鼓励"只存状态"的良好实践。
+
+**Q5：为什么这一章不需要保存 RNG 状态？**
+
+因为保存粒度是 epoch 边界，且每个 epoch 的 batch 顺序由 DataLoader 的 sampler 重新决定；本章示例并没有承诺"恢复后每个 batch 与不中断时完全一致"，只承诺"从上一个完整 epoch 之后继续训练"。要追求逐 batch 级别的严格等价，才需要 RNG、sampler、dataloader 位置等一整套状态。
+
+**Q6：Checkpoint 会不会越存越大？**
+
+会——它含 `optimizer.state_dict()`，Adam 每个参数要额外存两份同形状张量（`exp_avg`、`exp_avg_sq`），体积约为参数量的两倍以上。工程上常见做法是只保留最近 N 个 + 最佳指标那个，并区分"完整续训 checkpoint"与"仅推理权重"两种产物。

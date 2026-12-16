@@ -1,0 +1,189 @@
+# 2.9 本章思维导图
+
+> 说明：把第 2 章的概念关系压缩成一张图，便于复习时按图回忆各节的机制。使用 Quarto 支持的 Mermaid 绘制。
+
+```{mermaid}
+mindmap
+  root((第 2 章 PyTorch 入门))
+    2.1 自动微分
+      前向传播顺手记账
+        requires_grad 声明可追踪
+        grad_fn 记录由哪个算子得到
+        next_functions 指向依赖
+        AccumulateGrad 汇总到叶子 .grad
+      反向传播沿图回溯
+        上游梯度乘局部导数
+        标量默认从 1 开始
+        非标量必须给 gradient
+        可求导不等于已有梯度
+      高阶导数
+        create_graph 让求导可微
+        retain_graph 复用同一张图
+        autograd.grad 返回张量
+      VJP 与 JVP
+        反向模式适合输出小输入大
+        正向模式适合输入小输出大
+        深度学习选反向模式
+      四个常见坑
+        重复 backward 需 retain_graph
+        参数 grad 默认累加
+        中间节点不存梯度
+        原地操作破坏反传
+    2.2 梯度模式
+      默认尽量记账
+        依赖可导张量就进图
+        训练阶段需要这个行为
+      no_grad 暂时不记
+        计算照常结果不可反传
+        不改张量自身 requires_grad
+        离开上下文自动恢复
+      enable_grad 局部打开
+        set_grad_enabled 布尔切换
+        梯度模式可嵌套如栈
+      inference_mode 纯推理
+        产生推理张量
+        不能再设 requires_grad
+        更快更省内存限制更强
+      选择原则
+        验证用 no_grad
+        确定不反传才用 inference_mode
+        先保证语义正确
+    2.3 数据管道
+      Dataset 描述数据
+        __len__ 样本总数
+        __getitem__ 按下标取样本
+        TensorDataset 面向张量
+      DataLoader 组织 batch
+        batch_size 与 shuffle
+        训练循环与数据集的适配层
+      collate_fn 打包规则
+        变长序列 padding
+        目标检测不定数量框
+        多模态字典结构
+      效率参数
+        num_workers 多进程预取
+        fork 与 spawn 的平台差异
+        persistent_workers 跨 epoch 保留
+        pin_memory 配合 non_blocking
+        notebook 里不要开多 worker
+      IterableDataset 流式数据
+        只实现 __iter__
+        shuffle 依赖下标因此失效
+        get_worker_info 手动分片
+    2.4 nn.Module
+      为什么需要容器
+        散落张量难管理
+        参数与状态要统一
+      Parameter 参数
+        赋值给属性即注册
+        parameters 递归查找
+        register_parameter 显式注册
+      Buffer 状态
+        register_buffer 注册
+        进 state_dict 但不被优化器更新
+        跟随 model.to 移动
+        persistent 控制是否保存
+      子模块嵌套
+        ModuleList 与 ModuleDict
+        Sequential 顺序计算链
+        children 与 named_modules
+        state_dict 用点号表示层级
+      state_dict 保存状态
+        结构在代码状态在文件
+        load_state_dict 返回缺失与多余键
+      train 与 eval
+        切换 Dropout 与 BatchNorm 行为
+        不关闭自动微分
+        验证要配合 no_grad
+      Lazy Module
+        第一次 forward 才定形状
+        UninitializedParameter
+        保存前先跑一次 forward
+    2.5 优化器
+      基本三步
+        zero_grad 清旧梯度
+        backward 写 .grad
+        step 才真正改参数
+      梯度累加
+        默认累加不是覆盖
+        梯度累积模拟大 batch
+        set_to_none 决定置 None 还是 0
+      参数组
+        不同参数不同学习率
+        未设置的超参继承默认值
+        bias 与 norm 常关闭 weight decay
+      优化器状态
+        state 存矩估计与动量
+        param_groups 存超参
+        续训必须一起保存
+      执行方式
+        for-loop 最通用
+        foreach 打包张量更快
+        fused 融合 kernel 最快但支持有限
+      differentiable
+        默认 step 不进计算图
+        元学习才需要打开
+    2.6 训练循环
+      可复现性
+        set_seed 统一三类随机源
+        use_deterministic_algorithms
+        固定种子不等于完全相同
+      设备选择
+        torch.accelerator 统一入口
+        模型在哪数据就在哪
+      小任务准备
+        random_split 单独传 Generator
+        CrossEntropyLoss 配 logits
+      TorchMetrics 指标
+        有状态对象
+        update 与 compute 与 reset
+        训练验证各用一个实例
+      train_one_epoch
+        model.train 写在函数内部
+        数据搬到设备
+        loss.item 累加避免持图
+        简单平均在尾批有偏差
+      evaluate
+        model.eval 切行为
+        inference_mode 不建图
+        不 backward 不 step
+      模板之外
+        混合精度与梯度裁剪
+        学习率调度器
+        分布式训练与编译优化
+    2.7 Checkpoint
+      保存训练现场
+        model 与 optimizer 与 epoch
+        history 记录训练日志
+      为什么不能只存模型
+        Adam 有一阶矩二阶矩
+        SGD 有动量缓冲
+        丢状态则轨迹改变
+      保存与加载
+        torch.save 存字典
+        map_location 处理设备差异
+        weights_only 降低反序列化风险
+      恢复流程
+        先重建结构与优化器
+        再加载两份 state_dict
+        从 last_epoch 加 1 继续
+      恢复粒度
+        epoch 边界最简
+        中途恢复需 dataloader 状态
+        还能存调度器与 GradScaler
+    2.8 练习题
+      Dataset 的两个接口
+      eval 与 no_grad 的区别
+      三行更新的顺序
+      checkpoint 存什么
+      只有 Parameter 会被注册
+    主线
+      DataLoader 供数据
+      Module 组织模型
+      Loss 变成标量
+      backward 产出梯度
+      Optimizer 更新参数
+      Checkpoint 保存现场
+```
+
+图里最值得注意的是底部的「主线」：2.3 负责把数据变成 batch，2.4 把参数组织成模型，损失函数把输出压成标量，2.1 负责把梯度算出来，2.5 用梯度更新参数，2.6 把这些串成循环，2.7 在循环被打断时保存和恢复现场。2.2 则贯穿全程，决定哪些计算需要被记录。

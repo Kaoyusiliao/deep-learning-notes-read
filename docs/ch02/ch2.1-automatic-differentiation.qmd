@@ -4,6 +4,109 @@
 
 ## 要点
 
+**这一节回答的问题**：我们只写了普通张量运算，`loss.backward()` 凭什么知道每个参数的梯度？答案是：PyTorch 不做符号求导，它**前向传播时顺手记账，反向传播时沿账本回溯**。
+
+### 计算图是运行时生成的
+
+以 $z=\sin(x\cdot y)$ 为例，把它拆成两步：$q=x\cdot y$，$z=\sin(q)$。
+
+```python
+x = torch.arange(1.0, 5.0, requires_grad=True)
+y = torch.arange(5.0, 9.0, requires_grad=True)
+
+q = x.dot(y)     # q.grad_fn: DotBackward0
+z = q.sin()      # z.grad_fn: SinBackward0
+```
+
+- `requires_grad=True` 是一种声明：这个张量"需要被追责"。之后由它参与算出的结果会自动带上可导属性。
+- `grad_fn` 记录了"我是由什么操作算出来的"：`z.grad_fn` 是 `SinBackward0`，`q.grad_fn` 是 `DotBackward0`；而 `x`、`y` 是直接创建的**叶子节点**，`grad_fn` 为 `None`。
+- **可求导不等于已有梯度**：反向传播之前 `x.grad` 是 `None`，不是 0。梯度是回溯的产物。
+
+### backward() 如何回传
+
+手算的链式法则是
+
+$$
+\frac{\partial z}{\partial x}=\cos(q)\,y,\qquad
+\frac{\partial z}{\partial y}=\cos(q)\,x
+$$
+
+调用 `z.backward()` 后，`x.grad`、`y.grad` 被写入，且与原书中的手算结果一致（可用 `assert_close` 比对）。
+
+回溯链在内部是一个节点串：
+
+```text
+z(SinBackward0) -> q(DotBackward0) -> x/y(AccumulateGrad)
+```
+
+- `grad_fn.next_functions` 指向上游依赖，反向传播就是顺着它走。
+- `AccumulateGrad` 是每个需要梯度的叶子节点前的特殊节点，负责把梯度**累加**进 `.grad`。这也解释了 `.grad` 为什么是累加语义。
+
+### 非标量为什么不能直接 backward()
+
+对矩阵 `Z = x.outer(y)` 直接 `Z.backward()` 会报 `grad can be implicitly created only for scalar outputs`。原因是标量输出默认有 $\partial z/\partial z = 1$，而非标量输出必须由我们指定"从输出端传回来的上游梯度"。
+
+```python
+Z.backward(gradient=torch.ones_like(Z))  # 等价于 Z.sum().backward()
+```
+
+这也解释了训练中为什么总把损失设计成标量。
+
+### 高阶导数
+
+要让"求梯度"这件事本身可微，关键参数是 `create_graph=True`；要同一张图多次反传，用 `retain_graph=True`。高阶导更常用 `torch.autograd.grad`，因为它**返回梯度张量**而不是写进 `.grad`，并且可以按需保留计算图。
+
+```python
+dzdx, dzdy = torch.autograd.grad(z, (x, y), create_graph=True)
+(d2zdx2,) = torch.autograd.grad(dzdx, x, retain_graph=True)
+```
+
+### VJP 与 JVP
+
+一般函数的导数是一个 Jacobian $J\in\mathbb{R}^{m\times n}$，显式构造它既昂贵又没必要，自动微分真正算的是"Jacobian 乘一个向量"：
+
+- **VJP**（反向模式）：$v^\top J$，`torch.autograd.functional.vjp`。适合**输出维度小、输入维度大**——正是神经网络训练（参数多、损失是标量）。
+- **JVP**（正向模式）：$Ju$，`torch.autograd.functional.jvp`。适合**输入维度小、输出维度大**，如敏感性分析、微分方程等科学计算。
+
+### 四个常见坑
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 第二次 `backward()` 报错 | 反传后默认释放中间结果 | `retain_graph=True` |
+| 梯度越练越大 | `.grad` 默认累加而非覆盖 | 每步 `optimizer.zero_grad()` |
+| `q.grad` 是 `None` | 只有叶子节点存梯度 | `q.retain_grad()` |
+| 原地操作报错 | 叶子张量被原地修改 | 改用非原地写法（`x = x.relu()`） |
+
 ## 我的理解
 
+**"记账"这个比喻比"自动求导"更准确**。PyTorch 并没有一个全局的导数公式，它手里只有一堆算子的局部求导规则（`SinBackward0`、`DotBackward0`……），再加一本记录依赖关系的账本。反向传播就是把链式法则"沿账本执行一遍"，所以它天生支持 `if`、循环、动态长度这类控制流——图是运行时长的，写什么算什么。
+
+**叶子节点与中间节点的区别，本质上是内存策略**。如果每个中间量都保存梯度，显存会直接炸掉；而训练真正需要的是参数（叶子）的梯度。所以 PyTorch 只给叶子存 `.grad`，中间结果用完即释放。理解了这一点，"第二次 backward 报错"和"`q.grad` 为 None"就不再是两条奇怪的规则，而是同一个设计的两面。
+
+**非标量必须给上游梯度，暴露了反向传播的数学本质**。反向模式算的是 VJP，天然需要一个 $v$。标量输出时 $v=1$ 是唯一自然的选择，所以可以省略；一旦输出是多维的，"想求什么"就不再唯一，PyTorch 只能要求我们显式指定。`Z.backward(torch.ones_like(Z))` 与 `Z.sum().backward()` 等价，说明"全 1 上游梯度"就是在对输出求和。
+
+**为什么深度学习选择反向模式，是一个复杂度问题而非口味问题**。对 $f:\mathbb{R}^n\to\mathbb{R}^m$，反向模式一次反传就能拿到整个标量损失对全部 $n$ 个参数的梯度，代价大致与一次前向同阶；若用正向模式，则要对每个输入方向跑一遍，$n$ 很大时不可行。所以"损失是标量、参数极多"这个结构，直接决定了 VJP 是主流。
+
+**与第 1 章计算图一节的关系**：1.3 节讲的是原理层面的计算图，这一节讲的是它在 PyTorch 里的物化形式——节点是 `grad_fn`，边是 `next_functions`，叶子处的汇总是 `AccumulateGrad`。
+
 ## 疑问与验证
+
+**Q1：为什么 `x.grad` 初始是 `None` 而不是全 0？**
+
+验证：在只做前向、未调用 `backward()` 时打印 `x.grad`，输出为 `None`。因为梯度不是"预先分配好的数组"，而是反传时由 `AccumulateGrad` 创建并写入的；没回溯过就没有这个张量。这也是 `zero_grad(set_to_none=True)` 与置 0 的语义差别所在。
+
+**Q2：`z.backward()` 对向量输出到底等价于什么？**
+
+验证：分别执行 `Z.backward(torch.ones_like(Z))` 和 `Z.sum().backward()`，两者得到的 `x.grad`、`y.grad` 完全相同（原书输出均为 `x.grad = [26, 26, 26, 26]`、`y.grad = [10, 10, 10, 10]`）。结论：全 1 上游梯度 ≡ 对输出求和再反传。
+
+**Q3：既然 `backward()` 也能求导，为什么高阶导更常用 `autograd.grad`？**
+
+`backward()` 的设计目标是训练：把梯度累加进 `.grad`，并默认释放图。而高阶导需要梯度以**张量形式返回**、需要 `create_graph=True` 让求导过程本身进入计算图、还需要 `retain_graph=True` 反复回溯。`autograd.grad` 这三件事都能直接控制，`backward()` 则默认与它冲突。
+
+**Q4：`retain_graph=True` 是不是应该随手加上？**
+
+不是。保留图意味着中间结果不释放，显存占用会持续累积。常规训练里每步都重新前向，图本来就是"一次性的"；只有在同一张图上多次反传（高阶导、某些正则项）时才需要保留。更常见的做法是重跑一次前向拿新图。
+
+**Q5：梯度累加是 bug 还是 feature？**
+
+两者都是。默认累加导致"忘记 `zero_grad()`"成为经典 bug；但也正因为累加，才能用多个 mini-batch 累积梯度再 `step()`（梯度累积），用小显存模拟大 batch。所以准确的说法是：累加是机制，清不清零是选择。

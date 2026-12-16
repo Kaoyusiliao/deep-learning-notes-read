@@ -4,6 +4,73 @@
 
 ## 要点
 
+这一节的 5 道题正好是本章的五个考点切片：
+
+1. map-style `Dataset` 的接口与 `DataLoader` 的职责；
+2. `model.eval()` 与 `torch.no_grad()` 的区别（2.2、2.4 两节都强调过）；
+3. 参数更新的三行标准动作；
+4. checkpoint 该存什么（2.5、2.7 的交汇点）；
+5. `Parameter` 与普通可导张量的区别（2.4 的注册机制）。
+
+与阅读型小节不同，这里的"要点"是**考点**：每题背后都对应一个具体的机制，而不是一句可以用记忆回答的结论。
+
 ## 我的理解
 
+**第 1 题：`__len__()`、`__getitem__()`、mini-batch。**
+
+map-style dataset 只回答两个问题——一共多少样本、给定下标取哪个样本；其余的组织工作（取样、打乱、拼 batch、尾批）都归 DataLoader。这个分工是本章数据管道的地基：`Dataset: index -> sample`，`DataLoader: samples -> batch`。
+
+**第 2 题：C。**
+
+- A 错：`model.eval()` 不碰 Autograd，eval 模式下照样建图；
+- B 错：`no_grad()` 不改变模块行为，Dropout 仍会随机丢弃；
+- C 对：`eval()` 改的是模块计算逻辑（Dropout 关闭丢弃、BatchNorm 用 running stats），`no_grad()` 改的是"这段计算记不记账"；
+- D 错：两者正交，验证时应同时使用。
+
+写成代码就是：
+
+```python
+model.eval()
+with torch.no_grad():
+    ...
+```
+
+**第 3 题：`zero_grad()`、`backward()`、`step()`。**
+
+```python
+optimizer.zero_grad()   # 清理旧梯度
+loss.backward()         # 计算梯度，写入 .grad
+optimizer.step()        # 按 .grad 与优化器状态更新参数
+```
+
+第一步之所以必要，是因为 PyTorch 的 `.grad` 是**累加**语义，不清就会把历史 batch 的梯度混进当前更新。
+
+**第 4 题：B。**
+
+推理只需要模型参数；续训还需要优化器内部状态（Adam 的 `exp_avg`、`exp_avg_sq`、`step`）和训练进度（epoch）。只存 `model.state_dict()` 会让优化器"从零开始积累"，训练轨迹改变；只存优化器状态更是无从加载；loss 记录只是日志，恢复不了现场。
+
+**第 5 题：输出 `['param']`。**
+
+`self.tensor` 虽然 `requires_grad=True`、能参与 Autograd、能拿到 `.grad`，但它只是普通 Tensor，赋给 Module 属性**不会**被注册；`self.param` 是 `nn.Parameter`，赋值即注册，因此能被 `named_parameters()` 找到、被 `optimizer` 管理、被 `to(device)` 搬走、进 `state_dict()`。区分点不在"能不能求导"，而在"在不在模型的参数注册表里"。
+
 ## 疑问与验证
+
+**Q1：第 2 题的 A 选项最容易被误判，怎么一句话确认？**
+
+"`eval()` 后传入 `requires_grad=True` 的输入，输出仍是 `requires_grad=True`"——图还在建。`eval()` 只改算子的行为分支，不改 Autograd 的记录开关。
+
+**Q2：第 5 题里，`self.tensor` 的梯度还能用吗？**
+
+能。它的 `.grad` 会在反传后得到值，只是它不在 `model.parameters()` 里，因此优化器不会更新它、`state_dict()` 也不会保存它。这恰好说明"梯度可算"与"参数被管理"是两件事。
+
+**Q3：怎么用代码验证第 3 题的顺序不能乱？**
+
+对比两种写法：一种先 `zero_grad()` 再两次 `backward()`；另一种两次 `backward()` 之后才 `zero_grad()`。前者每一步梯度都在干净的基础上累积，后者两批梯度会叠加。观察 `param.grad` 数值即可确认——这也是"梯度累积"能作为刻意技巧的原因。
+
+**Q4：第 1 题答"Dataset 负责取样本"够吗？**
+
+不够，要答到接口层面：`__len__()` 提供样本总数（供 sampler 生成下标、供 DataLoader 计算批数），`__getitem__()` 提供 `dataset[index]` 的取样本协议。只有这两点齐备，`shuffle`、`batch_size`、`drop_last` 这些 DataLoader 行为才有意义。
+
+**Q5：练习题为什么跳过 checkpoint 的 `map_location` / `weights_only`？**
+
+因为它们属于"怎么安全地存取"而不是"存什么"，是工程细节；考点被收敛到"续训需要哪些状态"这个更本质的问题上。真要自测，可以补问：GPU 上保存、CPU 上加载需要加什么参数（`map_location`）；为什么推荐 `weights_only=True`（避免 pickle 反序列化风险）。

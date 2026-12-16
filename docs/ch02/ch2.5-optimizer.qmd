@@ -4,6 +4,142 @@
 
 ## 要点
 
+**这一节回答的问题**：梯度只是"参数该往哪走"的信息，真正修改参数的是优化器。梯度下降写作
+
+$$
+\theta \leftarrow \theta - \eta \nabla_\theta L
+$$
+
+手动更新也能跑通，但马上会遇到一串问题：梯度要不要清、不同参数能否用不同学习率、动量状态存哪、优化器状态要不要跟着存、大模型逐个更新会不会太慢。`torch.optim` 处理的就是这些。
+
+### 从手动更新到 optimizer.step()
+
+```python
+optimizer = optim.SGD(model.parameters(), lr=0.1)
+```
+
+创建优化器只需要两件事：更新**哪些参数**、用什么**规则**更新。最小训练步骤是经典三行：
+
+```python
+optimizer.zero_grad()   # 清空旧梯度，避免累加
+loss.backward()         # 计算梯度，写进参数的 .grad
+optimizer.step()        # 根据 .grad 和优化器状态修改参数
+```
+
+注意分工：`backward()` 只负责把梯度写进 `.grad`，**改参数的是 `step()`**。原书用 `before/after` 克隆对比验证了参数确实变了（`allclose` 为 False）。
+
+### 为什么每次更新前要 zero_grad
+
+梯度默认**累加**而非覆盖：
+
+```python
+w = torch.tensor([1.0], requires_grad=True)
+w.pow(2).backward()   # w.grad = 2
+w.pow(2).backward()   # w.grad = 4（旧 2 + 新 2）
+```
+
+不清空的话，当前 batch 的梯度会和历史 batch 混在一起，参数更新就不再对应当前 loss。但累加本身也可以是 feature——**梯度累积**：多个 mini-batch 都不清零，累积后再 `step()` 一次，用小显存模拟大 batch（原书示例把 `loss / 4` 后连续反传 4 次）。
+
+### set_to_none：None 还是 0
+
+`zero_grad()` 默认把 `.grad` 置为 `None`（`set_to_none=True`），也可显式置 0：
+
+- `.grad = None`：这个参数目前还没有梯度；
+- `.grad = 0`：有梯度，只是值为 0。
+
+`None` 通常更省内存，且下次反传时可以重新分配张量；但如果下游代码假设 `.grad` 一定是张量，就要留意这个区别。
+
+### 参数组：不同参数不同学习率
+
+```python
+optimizer = optim.SGD(
+    [
+        {'params': model.backbone.parameters(), 'lr': 1e-4},
+        {'params': model.head.parameters(), 'lr': 1e-3},
+    ],
+    weight_decay=1e-2,
+)
+```
+
+- 传入的不再是单一参数迭代器，而是"字典列表"；每个字典描述一组参数及其超参数。
+- 某组没显式设置的超参数，继承构造函数里的默认值（上例两组都继承 `weight_decay=1e-2`）。
+- 典型用法：微调时 backbone 用小 lr、head 用大 lr；或对 bias / norm 层关闭 weight decay（按名字拆分参数）。
+
+### 优化器不只是公式，也有状态
+
+很多优化器依赖历史信息：Momentum 维护 $v_t=\mu v_{t-1}+g_t$，Adam/AdamW 维护一阶矩和二阶矩。这些不属于模型参数，却会影响后续更新，因此放在优化器内部。
+
+`optimizer.state_dict()` 包含两部分：
+
+1. `state`：每个参数对应的内部状态（AdamW 里有 `step`、`exp_avg`、`exp_avg_sq`）；
+2. `param_groups`：超参数配置（`lr`、`betas`、`eps`、`weight_decay`、`foreach`、`fused`、`differentiable`…）。
+
+刚创建时 `state` 是空的，`step()` 一次后才会出现那些张量。这正是"只保存 `model.state_dict()` 不足以续训"的原因——恢复后优化器会像新建一样从零积累。
+
+### foreach 与 fused：同一算法的不同执行方式
+
+三种实现路线：
+
+| 方式 | 做法 | 特点 |
+| --- | --- | --- |
+| for-loop | 逐个参数张量更新 | 最朴素、兼容性最好，但小操作多 |
+| `foreach=True` | 把一组张量打包做批量运算 | 通常更快，峰值显存可能更高 |
+| `fused=True` | 把多个更新操作融合进更少的 kernel | 可能最快，但对设备/类型/优化器支持要求高 |
+
+它们改变的是**怎么执行**，不是数学目标。默认让 PyTorch 自己选即可，只有在优化大模型训练性能或遇到兼容性问题时才手动指定。
+
+### optimizer.step() 默认不进计算图
+
+普通训练不关心"参数更新这一步"如何再被求导，所以 `step()` 默认在无梯度记录的上下文中执行；否则每步更新都进图，显存会迅速膨胀。若确实需要对更新过程求导（元学习、可微分优化、学习学习率），用 `differentiable=True`。
+
+### 一个完整的优化步骤
+
+```python
+model.train()
+pred = model(x)
+loss = F.mse_loss(pred, y)
+
+optimizer.zero_grad()
+loss.backward()
+optimizer.step()
+```
+
+背后依次是：前向建图 → 反传算梯度并累加到 `.grad` → 按 `.grad` 与内部状态更新参数 → 清空旧梯度。其中参数组决定"不同参数怎么更新"，`foreach`/`fused` 决定"怎么高效执行"，`differentiable` 决定"更新过程是否进图"。
+
 ## 我的理解
 
+**优化器 = 参数清单 + 超参数 + 历史状态**。这三样东西恰好对应 `param_groups`、组内超参、`state`，也恰好对应 checkpoint 里为什么要存 `optimizer.state_dict()`。"优化器对象"听起来像一个函数，实际上更像一个带记忆的账本。
+
+**`zero_grad` 的位置其实是个语义问题，不是位置问题**。放在 `backward()` 之前是常规写法；放在 `step()` 之后也等价（只要保证下次 `backward()` 之前已清空）。真正决定行为的是"这次更新想用哪些梯度"：想只用当前 batch 就每步清；想累积就少清几次。所以梯度累积不是黑魔法，只是**故意不清**。
+
+**参数组解决的是"同一个模型，不同部位的学习节奏"**。微调时 backbone 已具备通用特征，动太快会破坏它；head 随机初始化，需要更快收敛。把两者拆成参数组，比写两套训练代码干净得多。对 bias 和归一化层关闭 weight decay 也是同理——它们不具备"权重过大导致过拟合"的语义。
+
+**foreach/fused 提醒我们：算法正确 ≠ 执行高效**。在 GPU 上，很多"参数张量"逐个更新会产生大量小 kernel，启动开销占比很高；打包或融合能显著减少这部分浪费。但这是性能层的优化，不影响收敛目标，所以默认交给 PyTorch，遇到瓶颈再调。
+
+**与前后节的连接**：2.1 讲梯度怎么算出来，2.4 讲参数怎么被组织，这一节讲"参数按什么规则、用什么状态被更新"。下一节把三者放进同一个训练循环。
+
 ## 疑问与验证
+
+**Q1：`step()` 之后 `.grad` 会消失吗？**
+
+不会。`step()` 只读 `.grad`，不清空它；梯度会一直留到下一次 `zero_grad()` 或新的反传（累加）。这可以用原书的累加实验反推：正因为 `step()` 不清梯度，才必须显式 `zero_grad()`。
+
+**Q2：`optimizer.zero_grad()` 为什么能知道要清哪些参数？**
+
+它在构造时保存了参数引用（`param_groups`），遍历这些参数把 `.grad` 置 `None` 或 0。这也是"传给优化器的参数必须来自 `model.parameters()` 之类的注册表"的原因——没交给优化器的张量，它既不会更新也不会清梯度。
+
+**Q3：为什么恢复训练必须同时加载优化器状态？**
+
+以 AdamW 为例，`state` 里有 `step`、`exp_avg`、`exp_avg_sq`。只加载模型参数而丢掉这些，重启后的 `step` 会从 0 重新计数、矩估计重新从零开始，偏差修正和动量都失效，更新轨迹不再是"续训"而是"换了个新优化器接着跑"。对无 momentum 的朴素 SGD 影响较小，但仍是不同的训练过程。
+
+**Q4：参数组里的 `lr` 和构造函数的 `lr` 谁生效？**
+
+组内显式设置的值优先；未设置的字段才从构造函数默认值继承。这解释了原书示例中两组 `weight_decay` 相同（都继承 1e-2），而 `lr` 不同（各自显式指定）。
+
+**Q5：`set_to_none=True` 会不会导致某些代码报 `NoneType` 错误？**
+
+会。任何直接做 `param.grad * x`、`param.grad.norm()` 的代码，在"梯度尚未产生"或"刚被清零"时都会撞上 `None`。要么显式判断，要么在需要读取梯度时用 `set_to_none=False`。默认值偏向省内存，代价就是调用方要接受"可能没有梯度"这一状态。
+
+**Q6：`differentiable=True` 能否用于普通训练？**
+
+能跑，但没有必要，而且会带来额外显存与实现约束。它面向的是"把若干步更新当成计算图的一部分"的场景（元学习、可微分优化）；常规训练保持默认 `False`。

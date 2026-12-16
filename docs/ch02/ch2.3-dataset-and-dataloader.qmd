@@ -4,6 +4,157 @@
 
 ## 要点
 
+**这一节回答的问题**：数据从哪里来、怎么变成 mini-batch？手写切片也能训练，但一旦涉及打乱、尾批、图片文件、变长样本、CPU 预处理太慢，问题就都出在**数据管道**上，而不是模型上。
+
+PyTorch 用两个概念分工：
+
+```text
+Dataset:    index   -> sample      # 数据是什么
+DataLoader: samples -> mini-batch  # 怎么喂进训练
+```
+
+### Dataset：统一样本接口
+
+map-style dataset 只需回答两个问题，即实现 `__len__()` 与 `__getitem__()`：
+
+```python
+class SimpleTensorDataset(utils.Dataset):
+    def __init__(self, X, y):
+        if X.size(0) != y.size(0):
+            raise AssertionError('X and y must have the same length.')
+        self.X, self.y = X, y
+
+    def __len__(self) -> int:
+        return len(self.X)
+
+    def __getitem__(self, idx: int):
+        return self.X[idx], self.y[idx]
+```
+
+- 普通张量数据可以直接用内置的 `utils.TensorDataset(X, y)`。
+- 更复杂的场景（图片路径、文本）在 `__getitem__()` 里做读文件、预处理、返回标签。
+
+### DataLoader：组织 mini-batch
+
+```python
+dataloader = utils.DataLoader(dataset, batch_size=32, shuffle=True)
+```
+
+它做了四件事：按 `batch_size` 取样、把样本拼成 batch、每个 epoch 按 `shuffle` 打乱、返回可直接喂模型的张量。于是训练循环可以只写 `for X, y in dataloader:`。DataLoader 本质是**训练循环与数据集之间的适配层**。
+
+### collate_fn：样本怎么拼成 batch
+
+默认 collate 逻辑是把形状一致的张量 `stack` 起来。变长样本会直接失败：
+
+```text
+RuntimeError: stack expects each tensor to be equal size, but got [3] at entry 0 and [2] at entry 1
+```
+
+此时要自定义打包规则，典型做法是 pad 到 batch 内最大长度：
+
+```python
+def pad_collate_fn(batch: list[Tensor]) -> tuple[Tensor, Tensor]:
+    lengths = torch.tensor([len(x) for x in batch])
+    max_len = lengths.max().item()
+    padded = torch.zeros(len(batch), max_len, dtype=torch.long)
+    for i, x in enumerate(batch):
+        padded[i, : len(x)] = x
+    return padded, lengths
+```
+
+常见用途：文本 padding、目标检测中不定数量的框、多模态的字典结构。
+
+### num_workers：数据加载与模型计算并行
+
+- `num_workers=0`：全部在主进程里，最简单、最好调试。
+- `num_workers>0`：多个 worker 子进程提前取样本、执行 `collate_fn`、把 batch 放进队列；主进程训练时直接取，实现**加载与计算重叠**。
+- 代价：每个 worker 持有 dataset 副本（内存上涨）；多进程调试困难（先退回 0 复现错误）；跨平台差异大——Linux 用 `fork`（快，但复杂对象可能缓慢涨内存，Python 3.14 起默认 `forkserver`），Windows 用 `spawn`（安全但慢，要求对象可序列化，入口需 `if __name__ == '__main__':`）。
+- 原则：先用 0 跑通，再逐步试 2/4/8，看 GPU 利用率与内存；数据本来就在内存里时多开反而更慢。Notebook 里不要用 `num_workers>0`。
+
+### persistent_workers：worker 不跨 epoch 重启
+
+默认每个 epoch 结束就销毁 worker，下个 epoch 重建。若 worker 启动昂贵（重导模块、建文件句柄、预热缓存），`persistent_workers=True` 可保留进程。前提是 `num_workers>0`——否则没有子进程可留。代价是资源常驻，且 dataset 内部状态会**跨 epoch 保留**。
+
+### pin_memory：锁页内存
+
+`pin_memory=True` 让 DataLoader 把 batch 放进 pinned（page-locked）内存，不被操作系统换出，GPU 从这块内存拷贝更快；配合 `X.to(device, non_blocking=True)` 可让拷贝与部分计算重叠。判断：CUDA 训练值得试；CPU 训练或数据已在 GPU 上通常没必要；不确定就用吞吐量实测。它是"传输效率开关"，不是"正确性开关"。
+
+### IterableDataset：不能随机访问时
+
+不实现 `__getitem__()`，而实现 `__iter__()`，按数据流顺序产出样本，适合日志流、远程/数据库流式读取、超大文件顺序扫描、在线生成样本。
+
+```python
+class SimpleCountingDataset(utils.IterableDataset):
+    def __iter__(self) -> Iterator[Tensor]:
+        for i in range(self.end):
+            yield torch.tensor(i)
+```
+
+两个额外注意点：
+
+- `shuffle=True` 依赖"打乱下标"，对流式数据无意义，需要自己在 `__iter__()` 里做 buffer shuffle 或分片；
+- 多 worker 时每个 worker 都拿到 dataset 副本，必须用 `utils.get_worker_info()` 手动分片，否则会重复读同一批数据：
+
+```python
+worker_info = utils.get_worker_info()
+start, step = (0, 1) if worker_info is None else (worker_info.id, worker_info.num_workers)
+for i in range(start, self.end, step):
+    yield torch.tensor(i)
+```
+
+### 一个接近训练脚本的配置
+
+```python
+dataloader = utils.DataLoader(
+    dataset, batch_size=64, shuffle=True,
+    num_workers=2,
+    pin_memory=device.type == 'cuda',
+    persistent_workers=True,
+)
+for X, y in dataloader:
+    X = X.to(device, non_blocking=True)
+    y = y.to(device, non_blocking=True)
+    ...
+```
+
+调参思路按瓶颈来：跑不通先 `num_workers=0`；GPU 等数据就加 worker；CUDA 且拷贝明显就开 `pin_memory`；epoch 多且 worker 启动慢就开 `persistent_workers`；样本拼不起来就写 `collate_fn`。
+
 ## 我的理解
 
+**"Dataset 描述数据，DataLoader 描述调度"这个切分非常值钱**。它把"数据是什么"和"数据如何被消费"解耦后，换数据集不用改训练循环，换 batch 策略不用改数据代码。`collate_fn` 则是这条链上第三个可替换点——"打包规则"。三者合起来，就是一条可组装的流水线。
+
+**DataLoader 的每个参数其实都在回答一个工程瓶颈**，而不是"标准答案"：
+
+- `batch_size` 面对的是显存与梯度噪声的权衡；
+- `num_workers` 面对的是 CPU 预处理与 GPU 计算的失衡；
+- `pin_memory` / `non_blocking` 面对的是 host-to-device 拷贝；
+- `persistent_workers` 面对的是每 epoch 的进程启动开销；
+- `collate_fn` 面对的是样本结构不规则。
+
+所以原书说"不要记成固定模板"是对的：这些参数的正确值取决于当前瓶颈在哪。
+
+**多进程数据加载的坑几乎都来自"进程隔离"**。fork 下子进程继承父进程的内存快照，spawn 下要重新 import 并序列化对象；前者快但共享状态容易踩坑，后者安全但要求 dataset 和 `collate_fn` 可序列化。Windows 上必须把入口放进 `if __name__ == '__main__':`，正是"重新 import 会重复执行顶层代码"的直接后果。理解这一点，`persistent_workers` 会让 dataset 状态跨 epoch 保留这件事也就顺理成章了——进程没死，状态当然还在。
+
+**IterableDataset 是数据管道通向真实系统的接口**。它把"不能随机访问"这件事显式化：没有下标就没有 sampler，`shuffle` 失效，多 worker 要自己分片。顺带记住原书提到的 `torchdata` 里 `StatefulDataLoader` 的方向：既然 checkpoint 能保存模型和优化器，数据加载器的位置也可以保存，从而支持 epoch 中途恢复。
+
 ## 疑问与验证
+
+**Q1：`TensorDataset` 和自己写的 Dataset 有什么区别？**
+
+`TensorDataset` 就是把若干个张量按第 0 维对齐、逐样本切片，等价于手写的 `SimpleTensorDataset`。一旦需要读文件、做变换、返回多字段字典，就必须自己写 `__getitem__()`。
+
+**Q2：`shuffle=True` 和 `IterableDataset` 能一起用吗？**
+
+不能按 map-style 的语义工作：`shuffle` 依赖 sampler 生成打乱的下标，而 iterable-style 数据没有下标。原书的建议是在 dataset 内部实现 buffer shuffle 或分片。实践中把 `shuffle=True` 直接传给基于 `IterableDataset` 的 DataLoader 会被告知该选项不被支持，需改用自定义逻辑。
+
+**Q3：`persistent_workers=True` 为什么会让 dataset 状态"跨 epoch"？**
+
+因为 worker 进程不再销毁，dataset 对象（以及它内部维护的计数器、缓存、文件句柄）被复用。若 `__iter__()` 依赖"每次从头开始"的隐含假设，就会在第二个 epoch 出现偏移或数据缺失。这也说明：需要每 epoch 重置的状态，应该在 `__iter__()` 里初始化，而不是放在 `__init__()` 里。
+
+**Q4：`pin_memory` 到底省了什么？**
+
+省的是 host-to-device 拷贝的效率：pinned memory 不会被换页，GPU 的 DMA 可以直接从它取数据。它不改变数值结果，也不会让模型更快收敛，只影响吞吐。CPU 训练时它几乎无收益，因为不存在这一步拷贝。
+
+**Q5：多 worker 下 `collate_fn` 在哪执行？**
+
+在 worker 子进程里执行，主进程只从队列取拼好的 batch。这意味着 `collate_fn` 及其依赖（如自定义的变换对象）必须能被序列化并通过进程边界；如果它引用了不可序列化的对象，`spawn` 模式下会直接报错——这类错误在主进程看到的往往只是一句 "worker exited unexpectedly"，所以先退回 `num_workers=0` 复现是标准排查手法。

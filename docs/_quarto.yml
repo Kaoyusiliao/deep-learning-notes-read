@@ -37,6 +37,7 @@ website:
                 - ch01/ch1.4-gradient-descent.qmd
                 - ch01/ch1.5-why-neural-networks-can-be-trained.qmd
                 - ch01/ch1.6-exercises.qmd
+                - ch01/ch1.7-mindmap.qmd
             - section: "Chapter 2: PyTorch 入门"
               href: ch02/index.qmd
               contents:
@@ -48,6 +49,7 @@ website:
                 - ch02/ch2.6-training-loop.qmd
                 - ch02/ch2.7-checkpoint-resuming.qmd
                 - ch02/ch2.8-exercises.qmd
+                - ch02/ch2.9-mindmap.qmd
             - section: "Chapter 3: 多层感知机：从单层到深层的非线性建模"
               href: ch03/index.qmd
               contents:

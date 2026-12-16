@@ -4,6 +4,175 @@
 
 ## 要点
 
+**这一节回答的问题**：怎么把前面的组件拼成一个可复用的训练模板？核心三行 `zero_grad / backward / step` 之外，还有一堆固定动作：固定种子、选设备、搬数据、切模式、统计 loss 与 metric。它们不难，但每次手写都容易漏。
+
+### 为什么需要训练模板
+
+实际实验里必须处理的边界问题：
+
+- 随机初始化与数据打乱能否尽量一致；
+- 有 GPU / MPS / XPU 时怎么自动选设备；
+- 怎么统计**整个 epoch** 的 loss，而不是最后一个 batch 的；
+- 验证时怎么关掉梯度记录；
+- accuracy、F1 这类指标怎么跨 batch 累积。
+
+### 固定随机数种子
+
+随机性来源很多：参数初始化、数据划分、DataLoader 打乱、Dropout、某些算子的非确定性实现。
+
+```python
+def set_seed(seed=None, *, deterministic=False, benchmark=False, warn_only=True):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch_rng = torch.manual_seed(seed) if seed is not None else torch.default_generator
+    torch.use_deterministic_algorithms(deterministic, warn_only=warn_only)
+    torch.backends.cudnn.deterministic = deterministic
+    torch.backends.cudnn.benchmark = benchmark
+    return torch_rng
+```
+
+`use_deterministic_algorithms` 让算子尽量走确定性实现；`warn_only=True` 是因为有些操作没有确定性实现，教学场景 warning 提醒即可，要严格复现才设 `False`（遇到就报错）。
+
+但要清楚：**固定种子换来的是"尽量可复现"，不是数学意义上的完全相同**——不同硬件、PyTorch 版本、底层库仍会有细微差异。
+
+### 选择计算设备
+
+```python
+device = torch.accelerator.current_accelerator(check_available=True) or torch.device('cpu')
+```
+
+比 `'cuda' if torch.cuda.is_available() else 'cpu'` 更统一，把 CUDA / MPS / XPU / MTIA 等加速器收进一个入口。拿到设备后有一条铁律：**模型在哪里，数据就要在哪里**，即 `model.to(device)` 与 `X.to(device)`、`y.to(device)` 必须一致。
+
+### 准备一个很小的分类任务
+
+MNIST + 两层 MLP，把注意力留给模板本身。
+
+```python
+ds_rng = torch.Generator().manual_seed(42)
+train_ds, val_ds = utils.random_split(train_ds, [50000, 10000], generator=ds_rng)
+```
+
+细节：`random_split` 自身也依赖随机数，虽然已 `torch.manual_seed()`，但它取决于全局 RNG 当前走到哪一步；单独传一个 `Generator`，数据划分就不再受前面模型初始化、随机张量等操作影响——**划分结果稳定可复现**。
+
+模型、损失、优化器：
+
+```python
+model = nn.Sequential(nn.Flatten(), nn.Linear(28 * 28, 128), nn.ReLU(), nn.Linear(128, 10))
+loss_fn = nn.CrossEntropyLoss()
+optimizer = optim.SGD(model.parameters(), lr=0.1)
+```
+
+### 用 TorchMetrics 统计指标
+
+手写 `(y_pred == y).float().mean()` 只适合单 batch 的简单情况；指标跨 batch 累积、分布式同步时就很麻烦。TorchMetrics 把指标组织成类似 `nn.Module` 的对象，接口是：
+
+```text
+metric.update(...)  -> 把当前 batch 的统计量累积进内部状态
+metric.compute()    -> 根据累积状态算出整体指标
+metric.reset()      -> 清空状态，开始下一轮统计
+```
+
+关键认识：**metric 是有状态的**。accuracy 内部维护"预测正确数 / 总数"，所以每个 epoch 开始必须 `reset()`，否则上个 epoch 的统计会混进来。
+
+### 单轮训练：train_one_epoch
+
+```python
+def train_one_epoch(model, dataloader, loss_fn, optimizer, metric, device):
+    model.train()
+    metric.reset()
+
+    total_loss = 0.0
+    for X, y in dataloader:
+        X, y = X.to(device), y.to(device)
+
+        logits = model(X)
+        loss = loss_fn(logits, y)
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        total_loss += loss.item()
+        metric.update(logits.detach(), y)
+
+    return total_loss / len(dataloader), metric.compute().item()
+```
+
+四个值得注意的点：
+
+1. `model.train()` 写在函数内部，保证每次训练都切到训练模式（Dropout、BatchNorm 依赖它）；
+2. 每个 batch 先 `to(device)`，保证数据与模型同设备；
+3. 三行核心顺序不可省，且因为梯度默认累加，必须先 `zero_grad()`；
+4. `total_loss += loss.item()` 是**按 batch 简单平均**，最后一个 batch 样本数不足时会有误差；更严谨的做法是按样本数加权，或 DataLoader 设 `drop_last=True`。
+
+### 单轮验证：evaluate
+
+与训练的三个关键区别：
+
+- `model.eval()`：进入评估模式；
+- 不调用 `backward()` 和 `step()`：不更新参数；
+- `torch.inference_mode()`：不记录计算图。
+
+```python
+def evaluate(model, dataloader, loss_fn, metric, device):
+    model.eval()
+    metric.reset()
+    total_loss = 0.0
+    with torch.inference_mode():
+        for X, y in dataloader:
+            X, y = X.to(device), y.to(device)
+            logits = model(X)
+            total_loss += loss_fn(logits, y).item()
+            metric.update(logits, y)
+    return total_loss / len(dataloader), metric.compute().item()
+```
+
+### 把训练和验证连起来
+
+`train_and_evaluate` 负责：默认设备、`model.to(device)`、metric 也 `.to(device)`、逐 epoch 调用训练与验证、格式化打印。训练与验证**各用一个 metric 实例**——虽然每次都会 `reset()`，但两者本是两段统计过程，分开更清晰。
+
+跑 5 个 epoch，原书输出显示 loss 从 0.4695 降到 0.1268，val_acc 从 0.9147 升到 0.9533。后续实验的固定流程就是：设种子选设备 → 定义模型/损失/优化器/metric → 调 `train_and_evaluate()`。
+
+### 这套模板没有处理什么
+
+自动混合精度、梯度裁剪、学习率调度器、checkpoint 保存与恢复、多 GPU / 多进程训练、Profiling、`torch.compile`。它们重要，但不属于"最小训练模板"，下一节先补 checkpoint。
+
 ## 我的理解
 
+**模板的价值在于把"容易忘"变成"不用想"**。`model.train()`、`metric.reset()`、`to(device)`、`inference_mode()` 这些动作单看都简单，但漏一个就是一个隐蔽 bug：漏 `train()` 会让 Dropout 在验证时还在丢、漏 `reset()` 会让指标跨 epoch 污染、漏 `to(device)` 会直接报设备不匹配。写进函数内部（而不是让调用方记得写）是这个模板最实际的收益。
+
+**随机种子的三层含义值得分清**：全局 RNG（`random`/`np.random`/`torch.manual_seed`）、算子确定性（`use_deterministic_algorithms`）、库级开关（cudnn 的 `deterministic`/`benchmark`）。只设种子不设确定性，仍可能因为原子操作的非确定性加法顺序而不可复现；但把确定性开到最严格又可能牺牲性能。原书默认 `warn_only=True` 是务实取舍。
+
+**`random_split` 单独传 `Generator` 是个很好的示范**：可复现性不该依赖"全局 RNG 此刻走到第几步"。凡是希望结果与前后文无关的地方，都应该用独立的 `Generator`——这个思路在数据增强、采样器里同样适用。
+
+**指标和损失是两种东西**：loss 是优化目标，必须可导、是标量；metric 是给人看的，可以不可导、可以有状态。所以训练循环里 loss 走 `.item()` 累加，metric 走 `update/compute`。把两者混用（比如用 accuracy 反传）在数学上就不成立。
+
+**简单平均的偏差是个小但真实的债**：`sum(loss.item()) / len(dataloader)` 在尾批不满时权重不对。记两个干净解法——按 `batch_size` 加权求和后除以样本总数，或 `drop_last=True` 让每个 batch 等大。数据量小时这点误差会被放大，值得注意。
+
+**模板的边界与后续章节的接口**：这一节结束处列出的"没处理"清单，本质上是第 4 章（优化算法与调度器）、第 12 章（混合精度、梯度累积、显存）等地盘的入口。先把最小骨架立住，后面都是往里插模块。
+
 ## 疑问与验证
+
+**Q1：为什么 loss 用 `loss.item()` 而不是一直累加张量？**
+
+累加张量会让每个 batch 的计算图被引用而无法释放，显存随 batch 数线性增长；`.item()` 取出 Python 浮点数，图立刻可以释放。原书模板里 `total_loss` 是 `float` 而不是 `Tensor`，正是这个原因。
+
+**Q2：`metric.update(logits.detach(), y)` 为什么要 `.detach()`？**
+
+避免 metric 内部状态持有计算图引用。虽然 `compute()` 只做统计，但把带 `grad_fn` 的张量存进 metric 会延长图的寿命。验证循环里本来就在 `inference_mode()` 中，不需要 detach；训练循环里则需要。
+
+**Q3：验证为什么用 `inference_mode()` 而不是 `no_grad()`？**
+
+因为验证过程确定不会再用到梯度与这些张量做后续反传，`inference_mode()` 的承诺更强、开销更小。但要注意：如果验证阶段产出的张量还要参与后续训练流程（例如生成伪标签），就不能用 `inference_mode()`，改用 `no_grad()` 更安全（对应 2.2 节的选择原则）。
+
+**Q4：训练和验证为什么要两个 metric 实例？**
+
+metric 有内部状态（累积的正确数/总数）。虽然每个 epoch 开头都会 `reset()`，共用实例在"训练中途想读一次验证指标"这类场景下会互相污染。分开实例把两段统计过程彻底隔离，代价只是多一个对象。
+
+**Q5：`torch.accelerator` 与旧的 `cuda if available else cpu` 差别在哪？**
+
+前者把 CUDA / MPS / XPU / MTIA 等统一到一个查询入口，返回 `None` 时回退 CPU；后者只认 CUDA。对"在 Mac 上也能用 MPS 跑"这类需求，旧写法会悄悄退回 CPU。原书提示该 API 在 PyTorch 2.6 引入。
+
+**Q6：`total_loss / len(dataloader)` 的误差有多大？**
+
+若样本数 100、batch_size 32，则 batch 数为 4（32/32/32/4），尾批被赋予和整批相同的权重，平均 loss 会被尾批放大。严谨做法：`total_loss += loss.item() * y.size(0)`，最后除以 `len(dataset)`；或保证等长 batch。这个差异不影响训练（优化用的是每步 loss），只影响记录与比较。
