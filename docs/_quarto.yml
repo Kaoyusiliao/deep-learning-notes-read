@@ -1,141 +1,180 @@
 project:
-  type: book
+  type: website
   output-dir: _book
 
 lang: zh
 
-book:
+website:
   title: "深度学习笔记 · 阅读笔记"
-  subtitle: "Datawhale《深度学习笔记》逐章阅读笔记"
-  author: "Kaoyusiliao"
-  repo-url: "https://github.com/Kaoyusiliao/deep-learning-notes-read"
   site-url: "https://kaoyusiliao.github.io/deep-learning-notes-read/"
+  repo-url: "https://github.com/Kaoyusiliao/deep-learning-notes-read"
+  repo-actions: [source, issue, edit]
   search: true
+  page-navigation: true
+  back-to-top-navigation: false
+  navbar:
+    left:
+      - text: "原书"
+        href: "https://datawhalechina.github.io/deep-learning-notes/zh/index.html"
+    right:
+      - icon: github
+        href: "https://github.com/Kaoyusiliao/deep-learning-notes-read"
   page-footer:
     left: "阅读笔记，仅供学习交流；内容版权归原书作者所有。"
     right: "基于 Datawhale《深度学习笔记》整理"
-  chapters:
-    - index.qmd
-    - part: "Part 1：深度学习基础"
-      chapters:
-        - ch01/index.qmd
-        - ch01/ch1.1-neural-network.qmd
-        - ch01/ch1.2-loss-function.qmd
-        - ch01/ch1.3-computation-graph.qmd
-        - ch01/ch1.4-gradient-descent.qmd
-        - ch01/ch1.5-why-neural-networks-can-be-trained.qmd
-        - ch01/ch1.6-exercises.qmd
-        - ch02/index.qmd
-        - ch02/ch2.1-automatic-differentiation.qmd
-        - ch02/ch2.2-autograd-contexts.qmd
-        - ch02/ch2.3-dataset-and-dataloader.qmd
-        - ch02/ch2.4-nn-module.qmd
-        - ch02/ch2.5-optimizer.qmd
-        - ch02/ch2.6-training-loop.qmd
-        - ch02/ch2.7-checkpoint-resuming.qmd
-        - ch02/ch2.8-exercises.qmd
-        - ch03/index.qmd
-        - ch03/ch3.1-from-linear-model-to-mlp.qmd
-        - ch03/ch3.2-activation-functions.qmd
-        - ch03/ch3.3-softmax-cross-entropy.qmd
-        - ch03/ch3.4-linear-layer.qmd
-        - ch03/ch3.5-mlp-from-scratch.qmd
-        - ch03/ch3.6-train-mlp-on-mnist.qmd
-        - ch03/ch3.7-gradient-checking.qmd
-        - ch03/ch3.8-mlp-with-pytorch.qmd
-        - ch03/ch3.9-exercises.qmd
-        - ch04/index.qmd
-        - ch04/ch4.1-gradient-descent.qmd
-        - ch04/ch4.2-momentum-nesterov.qmd
-        - ch04/ch4.3-adagrad.qmd
-        - ch04/ch4.4-rmsprop-adadelta.qmd
-        - ch04/ch4.5-adam.qmd
-        - ch04/ch4.6-adamw.qmd
-        - ch04/ch4.7-muon.qmd
-        - ch04/ch4.8-optimizer-practice.qmd
-        - ch04/ch4.9-learning-rate-schedulers.qmd
-        - ch04/ch4.10-exercises.qmd
-    - part: "Part 2：卷积神经网络"
-      chapters:
-        - ch05/index.qmd
-        - ch05/ch5.1-from-mlp-to-cnn.qmd
-        - ch05/ch5.2-convolution.qmd
-        - ch05/ch5.3-conv2d-from-scratch.qmd
-        - ch05/ch5.4-pooling-and-downsampling.qmd
-        - ch05/ch5.5-build-a-simple-cnn.qmd
-        - ch05/ch5.6-lenet.qmd
-        - ch05/ch5.7-exercises.qmd
-        - ch06/index.qmd
-        - ch06/ch6.1-why-regularization-and-normalization.qmd
-        - ch06/ch6.2-dropout.qmd
-        - ch06/ch6.3-batch-normalization.qmd
-        - ch06/ch6.4-layer-normalization.qmd
-        - ch06/ch6.5-instance-normalization.qmd
-        - ch06/ch6.6-group-normalization.qmd
-        - ch06/ch6.7-rms-normalization.qmd
-        - ch06/ch6.8-normalization-unified-view.qmd
-        - ch06/ch6.9-exercises.qmd
-    - part: "Part 4：Attention 机制与 Transformer"
-      chapters:
-        - ch09/index.qmd
-        - ch09/ch9.1-bahdanau-attention.qmd
-        - ch09/ch9.2-cross-attention.qmd
-        - ch09/ch9.3-self-attention.qmd
-        - ch09/ch9.4-multi-head-attention.qmd
-        - ch09/ch9.5-positional-encoding.qmd
-        - ch09/ch9.6-transformer-encoder.qmd
-        - ch09/ch9.7-transformer-decoder.qmd
-        - ch09/ch9.8-encoder-decoder-transformer.qmd
-        - ch09/ch9.9-kv-cache.qmd
-        - ch09/ch9.10-transformer-architectures.qmd
-        - ch09/ch9.11-hugging-face-transformers-api.qmd
-        - ch09/ch9.12-exercises.qmd
-        - ch10/index.qmd
-        - ch10/ch10.1-attention-is-io-bound.qmd
-        - ch10/ch10.2-flash-attention-v1.qmd
-    - part: "Part 5：LLM 基础：架构、训练与规模化"
-      chapters:
-        - ch11/index.qmd
-        - ch11/ch11.1-next-token-prediction.qmd
-        - ch11/ch11.2-minigpt.qmd
-        - ch11/ch11.3-tokenizer.qmd
-        - ch11/ch11.4-weight-tying.qmd
-        - ch11/ch11.5-train-minigpt.qmd
-        - ch11/ch11.6-generation.qmd
-        - ch11/ch11.7-gpt2-vs-minigpt.qmd
-        - ch11/ch11.8-exercises.qmd
-        - ch12/index.qmd
-        - ch12/ch12.1-memory-ledger.qmd
-        - ch12/ch12.2-roofline.qmd
-        - ch12/ch12.3-profiling.qmd
-        - ch12/ch12.4-mixed-precision.qmd
-        - ch12/ch12.5-gradient-accumulation.qmd
-        - ch12/ch12.6-activation-checkpointing.qmd
-        - ch12/ch12.7-modern-attention-apis.qmd
-        - ch12/ch12.8-triton.qmd
-        - ch12/ch12.9-distributed-training.qmd
-        - ch12/ch12.10-large-model-checkpoint.qmd
-        - ch12/ch12.11-exercises.qmd
-    - part: "Part 6：LLM 应用：评测、性能与推理系统"
-      chapters:
-        - ch16/index.qmd
-        - ch16/ch16.1-inference-engine.qmd
-    - part: "Part 8：LLM Serving：现代推理引擎与高性能服务"
-      chapters:
-        - ch18/index.qmd
-        - ch18/ch18.1-vllm-overview.qmd
+  sidebar:
+    - style: floating
+      collapse-level: 1
+      contents:
+        - section: "Part 1：深度学习基础"
+          contents:
+            - section: "Chapter 1: 深度学习简介"
+              href: ch01/index.qmd
+              contents:
+                - ch01/ch1.1-neural-network.qmd
+                - ch01/ch1.2-loss-function.qmd
+                - ch01/ch1.3-computation-graph.qmd
+                - ch01/ch1.4-gradient-descent.qmd
+                - ch01/ch1.5-why-neural-networks-can-be-trained.qmd
+                - ch01/ch1.6-exercises.qmd
+            - section: "Chapter 2: PyTorch 入门"
+              href: ch02/index.qmd
+              contents:
+                - ch02/ch2.1-automatic-differentiation.qmd
+                - ch02/ch2.2-autograd-contexts.qmd
+                - ch02/ch2.3-dataset-and-dataloader.qmd
+                - ch02/ch2.4-nn-module.qmd
+                - ch02/ch2.5-optimizer.qmd
+                - ch02/ch2.6-training-loop.qmd
+                - ch02/ch2.7-checkpoint-resuming.qmd
+                - ch02/ch2.8-exercises.qmd
+            - section: "Chapter 3: 多层感知机：从单层到深层的非线性建模"
+              href: ch03/index.qmd
+              contents:
+                - ch03/ch3.1-from-linear-model-to-mlp.qmd
+                - ch03/ch3.2-activation-functions.qmd
+                - ch03/ch3.3-softmax-cross-entropy.qmd
+                - ch03/ch3.4-linear-layer.qmd
+                - ch03/ch3.5-mlp-from-scratch.qmd
+                - ch03/ch3.6-train-mlp-on-mnist.qmd
+                - ch03/ch3.7-gradient-checking.qmd
+                - ch03/ch3.8-mlp-with-pytorch.qmd
+                - ch03/ch3.9-exercises.qmd
+            - section: "Chapter 4: 优化算法：神经网络如何更新参数"
+              href: ch04/index.qmd
+              contents:
+                - ch04/ch4.1-gradient-descent.qmd
+                - ch04/ch4.2-momentum-nesterov.qmd
+                - ch04/ch4.3-adagrad.qmd
+                - ch04/ch4.4-rmsprop-adadelta.qmd
+                - ch04/ch4.5-adam.qmd
+                - ch04/ch4.6-adamw.qmd
+                - ch04/ch4.7-muon.qmd
+                - ch04/ch4.8-optimizer-practice.qmd
+                - ch04/ch4.9-learning-rate-schedulers.qmd
+                - ch04/ch4.10-exercises.qmd
+        - section: "Part 2：卷积神经网络"
+          contents:
+            - section: "Chapter 5: 卷积神经网络：从局部感知到全局建模"
+              href: ch05/index.qmd
+              contents:
+                - ch05/ch5.1-from-mlp-to-cnn.qmd
+                - ch05/ch5.2-convolution.qmd
+                - ch05/ch5.3-conv2d-from-scratch.qmd
+                - ch05/ch5.4-pooling-and-downsampling.qmd
+                - ch05/ch5.5-build-a-simple-cnn.qmd
+                - ch05/ch5.6-lenet.qmd
+                - ch05/ch5.7-exercises.qmd
+            - section: "Chapter 6: 正则化与归一化：让深层网络更稳定"
+              href: ch06/index.qmd
+              contents:
+                - ch06/ch6.1-why-regularization-and-normalization.qmd
+                - ch06/ch6.2-dropout.qmd
+                - ch06/ch6.3-batch-normalization.qmd
+                - ch06/ch6.4-layer-normalization.qmd
+                - ch06/ch6.5-instance-normalization.qmd
+                - ch06/ch6.6-group-normalization.qmd
+                - ch06/ch6.7-rms-normalization.qmd
+                - ch06/ch6.8-normalization-unified-view.qmd
+                - ch06/ch6.9-exercises.qmd
+        - section: "Part 4：Attention 机制与 Transformer"
+          contents:
+            - section: "Chapter 9: Attention 与 Transformer：从动态检索到序列建模"
+              href: ch09/index.qmd
+              contents:
+                - ch09/ch9.1-bahdanau-attention.qmd
+                - ch09/ch9.2-cross-attention.qmd
+                - ch09/ch9.3-self-attention.qmd
+                - ch09/ch9.4-multi-head-attention.qmd
+                - ch09/ch9.5-positional-encoding.qmd
+                - ch09/ch9.6-transformer-encoder.qmd
+                - ch09/ch9.7-transformer-decoder.qmd
+                - ch09/ch9.8-encoder-decoder-transformer.qmd
+                - ch09/ch9.9-kv-cache.qmd
+                - ch09/ch9.10-transformer-architectures.qmd
+                - ch09/ch9.11-hugging-face-transformers-api.qmd
+                - ch09/ch9.12-exercises.qmd
+            - section: "Chapter 10: 高效 Attention 实现：从 Memory-Efficient Attention 到 FlashAttention"
+              href: ch10/index.qmd
+              contents:
+                - ch10/ch10.1-attention-is-io-bound.qmd
+                - ch10/ch10.2-flash-attention-v1.qmd
+        - section: "Part 5：LLM 基础：架构、训练与规模化"
+          contents:
+            - section: "Chapter 11: 从零实现 GPT：从 Transformer Decoder 到 GPT-2"
+              href: ch11/index.qmd
+              contents:
+                - ch11/ch11.1-next-token-prediction.qmd
+                - ch11/ch11.2-minigpt.qmd
+                - ch11/ch11.3-tokenizer.qmd
+                - ch11/ch11.4-weight-tying.qmd
+                - ch11/ch11.5-train-minigpt.qmd
+                - ch11/ch11.6-generation.qmd
+                - ch11/ch11.7-gpt2-vs-minigpt.qmd
+                - ch11/ch11.8-exercises.qmd
+            - section: "Chapter 12: LLM 训练工程：显存、计算与并行训练"
+              href: ch12/index.qmd
+              contents:
+                - ch12/ch12.1-memory-ledger.qmd
+                - ch12/ch12.2-roofline.qmd
+                - ch12/ch12.3-profiling.qmd
+                - ch12/ch12.4-mixed-precision.qmd
+                - ch12/ch12.5-gradient-accumulation.qmd
+                - ch12/ch12.6-activation-checkpointing.qmd
+                - ch12/ch12.7-modern-attention-apis.qmd
+                - ch12/ch12.8-triton.qmd
+                - ch12/ch12.9-distributed-training.qmd
+                - ch12/ch12.10-large-model-checkpoint.qmd
+                - ch12/ch12.11-exercises.qmd
+        - section: "Part 6：LLM 应用：评测、性能与推理系统"
+          contents:
+            - section: "Chapter 16: LLM 推理系统：从 Request 到 GPU Execution"
+              href: ch16/index.qmd
+              contents:
+                - ch16/ch16.1-inference-engine.qmd
+        - section: "Part 8：LLM Serving：现代推理引擎与高性能服务"
+          contents:
+            - section: "Chapter 18: vLLM：从 LLM 推理到高性能推理框架"
+              href: ch18/index.qmd
+              contents:
+                - ch18/ch18.1-vllm-overview.qmd
 
 format:
   html:
     theme:
-      light: [cosmo, theme.scss]
-      dark: [darkly, theme.scss]
+      light: [cosmo]
+      dark: [darkly]
+    css: styles.css
+    grid:
+      sidebar-width: 250px
+      body-width: 850px
+      margin-width: 250px
     toc: true
     toc-depth: 3
     toc-title: "本页目录"
     number-sections: false
-    code-line-numbers: true
+    syntax-highlighting: github
+    code-annotations: hover
     code-copy: true
-    code-overflow: wrap
     fig-cap-location: bottom
     include-after-body: _giscus.html

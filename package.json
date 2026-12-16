@@ -1,7 +1,7 @@
 {
   "name": "deep-learning-notes-reading",
   "private": true,
-  "description": "Datawhale《深度学习笔记》逐章阅读笔记（Quarto book）",
+  "description": "Datawhale《深度学习笔记》逐章阅读笔记（Quarto website）",
   "scripts": {
     "docs:dev": "quarto preview docs",
     "docs:build": "quarto render docs"

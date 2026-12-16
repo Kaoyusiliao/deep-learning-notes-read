@@ -1,4 +1,4 @@
-name: Render Quarto book and deploy to GitHub Pages
+name: Render Quarto site and deploy to GitHub Pages
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
         uses: quarto-dev/quarto-actions/setup@v2
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Render book
+      - name: Render site
         run: quarto render docs
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
