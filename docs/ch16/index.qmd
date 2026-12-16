@@ -4,4 +4,4 @@
 
 ## 本章小节
 
-- [16.1 从 generate() 到 Inference Engine：为什么大模型推理需要一个系统](/ch16/ch16.1-inference-engine)
+- [16.1 从 generate() 到 Inference Engine：为什么大模型推理需要一个系统](ch16.1-inference-engine.qmd)

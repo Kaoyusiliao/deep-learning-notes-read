@@ -1,6 +1,13 @@
-node_modules/
+# Quarto 构建产物
+docs/_book/
+.quarto/
+docs/.quarto/
+
+# 旧 VitePress 站点产物（配置保留存档，构建已迁到 Quarto）
 docs/.vitepress/dist/
 docs/.vitepress/cache/
 docs/.vitepress/.temp/
-.DS_Store
+
+node_modules/
 npm-debug.log*
+.DS_Store

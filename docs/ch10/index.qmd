@@ -4,5 +4,5 @@
 
 ## 本章小节
 
-- [10.1 为什么 Attention 是 IO-Bound](/ch10/ch10.1-attention-is-io-bound)
-- [10.2 FlashAttention v1：消除 Attention 的 IO 瓶颈](/ch10/ch10.2-flash-attention-v1)
+- [10.1 为什么 Attention 是 IO-Bound](ch10.1-attention-is-io-bound.qmd)
+- [10.2 FlashAttention v1：消除 Attention 的 IO 瓶颈](ch10.2-flash-attention-v1.qmd)

@@ -4,4 +4,4 @@
 
 ## 本章小节
 
-- [18.1 从 generate() 到 vLLM：为什么推理需要一个 Engine](/ch18/ch18.1-vllm-overview)
+- [18.1 从 generate() 到 vLLM：为什么推理需要一个 Engine](ch18.1-vllm-overview.qmd)
