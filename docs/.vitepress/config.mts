@@ -49,11 +49,6 @@ export default defineConfig({
         text: "原书",
         link: "https://datawhalechina.github.io/deep-learning-notes/zh/index.html",
       },
-      {
-        text: "仓库",
-        link: "https://github.com/Kaoyusiliao/deep-learning-notes-read",
-        target: "_blank",
-      },
     ],
     socialLinks: [
       {

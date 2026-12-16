@@ -109,7 +109,7 @@ export default defineConfig({
 - **`title`**：浏览器标题与导航栏左上角文字。
 - **`lang`**：`'zh-CN'`，影响 HTML `lang` 属性与内置文案的默认语言。
 - **`base`**：部署到 GitHub Pages 的**项目站点**时，必须写成 `/<仓库名>/`，前后都有斜杠，且和仓库名逐字一致。这是最常见的 404 来源，详见第 8 节。
-- **`nav`**：顶部导航，可以是链接，也可以 `items` 下拉。本仓库用「Part 1 / Part 2 / …」下拉直接跳到各章 `index.md`，末尾还有「原书」和「仓库」两个外链（「仓库」用 `target: '_blank'` 新窗口打开）；`socialLinks` 把 GitHub 图标放在右上角，指向同一个仓库。
+- **`nav`**：顶部导航，可以是链接，也可以 `items` 下拉。本仓库用「Part 1 / Part 2 / …」下拉直接跳到各章 `index.md`，末尾还有「原书」外链；仓库入口只保留右上角的 GitHub 图标（由 `socialLinks` 配置）。
 - **`sidebar`**：这是维护成本最高的一块。按 Part 分组，每组 `items` 是章，章再嵌套 `items` 是小节；章的项同时带 `link: '/chNN/'` 和 `collapsed: true`，这样章节可以折叠、章节标题本身也能点进 `index.md`。新增小节必须**手动**在这里加一条，VitePress 不会自动扫描生成。
 - **`markdown.math`**：`true` 时启用数学公式（依赖 `markdown-it-mathjax3`），正文里用 `$...$` 与 `$$...$$` 即可。
 - **`markdown.lineNumbers`**：代码块显示行号。
