@@ -4,7 +4,7 @@ export default defineConfig({
   lang: 'zh-CN',
   title: '深度学习笔记 · 阅读笔记',
   description: 'Datawhale《深度学习笔记》逐章阅读笔记',
-  base: '/deep-learning-notes/',
+  base: '/deep-learning-notes-read/',
   markdown: {
     math: true,
     lineNumbers: true
